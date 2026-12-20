@@ -21,6 +21,7 @@ const S = {
   proj: { q: '', sort: 'recent', empty: false },
   insightsRange: 30,
   scrolledConvo: null,
+  remote: null, // phone access status, loaded when Settings opens
 };
 
 const VIEWS = [
@@ -1075,6 +1076,7 @@ function viewSettings() {
         <label class="check"><input type="checkbox" data-setting="startWithWindows" ${st.startWithWindows ? 'checked' : ''} ${m.update && m.update.kind === 'dev' ? 'disabled' : ''}>Start with Windows (tray and bubble only)</label>
         ${st.bubblePos ? '<div><button class="btn sm ghost" data-act="bubble-reset">Move bubble back to its default spot</button></div>' : ''}
       </div>
+      ${phoneCard(st)}
       <div class="card"><h3>Updates</h3>
         ${(() => { const u = m.update || {}; const kinds = { installer: 'installed with the setup program', script: 'installed with install.ps1', portable: 'portable copy', dev: 'running from source' };
           return `<div class="dim">ReCode ${esc(u.current || '')} · ${esc(kinds[u.kind] || '')}${u.checkedAt ? ` · checked ${esc(ago(u.checkedAt))}` : ''}</div>
@@ -1090,6 +1092,87 @@ function viewSettings() {
       </div>
     </div>
   </div>`;
+}
+
+// ---------------------------------------------------------------- phone access
+
+async function loadRemote() {
+  try { S.remote = await api('/api/remote'); } catch (e) { S.remote = { error: e.message, devices: [], activity: [], lan: [], tailscale: [] }; }
+  if (S.route.view === 'settings') render();
+}
+
+function phoneCard(st) {
+  const r = S.remote;
+  if (!r) { loadRemote(); }
+  const on = st.remoteEnabled;
+  const addrs = r ? [
+    st.remoteLan && r.lan.length ? `Wi-Fi ${r.lan.join(', ')}` : '',
+    st.remoteTailscale && (r.tailscaleName || r.tailscale.length) ? `Tailscale ${[r.tailscaleName, ...r.tailscale].filter(Boolean).join(', ')}` : '',
+  ].filter(Boolean) : [];
+  const kinds = { paired: 'Paired', revoked: 'Removed', action: '', failed: 'Failed', denied: 'Denied', blocked: 'Blocked', refused: 'Refused', reset: 'Reset' };
+  return `<div class="card"><h3>Phone access</h3>
+    <div class="dim" style="font-size:13px">Use ReCode from the ReCode Android app: browse sessions, get notified when Claude needs you, and start or resume sessions with Remote Control. The connection is encrypted and the phone is paired by QR code. Phones can connect over your Wi-Fi or Tailscale, never over the open internet.</div>
+    <label class="check"><input type="checkbox" data-setting="remoteEnabled" ${on ? 'checked' : ''}>Let paired phones connect</label>
+    ${on && r ? `
+      ${r.error ? `<div class="err-box">${esc(r.error)}</div>` : r.on ? `<div class="dim" style="font-size:13px">Listening on port <b class="tnum">${r.port}</b>${addrs.length ? ' · ' + esc(addrs.join(' · ')) : ' · no Wi-Fi or Tailscale address right now'}</div>` : ''}
+      <div class="fields-2">
+        <div class="field"><label for="s-remotePort">Port</label><input id="s-remotePort" type="number" min="1024" max="65535" class="input" data-setting="remotePort" value="${attr(st.remotePort)}"></div>
+      </div>
+      <label class="check"><input type="checkbox" data-setting="remoteLan" ${st.remoteLan ? 'checked' : ''}>Allow phones on this PC's Wi-Fi or local network</label>
+      <label class="check"><input type="checkbox" data-setting="remoteTailscale" ${st.remoteTailscale ? 'checked' : ''}>Allow phones over Tailscale (works away from home; needs Tailscale on both)</label>
+      <label class="check"><input type="checkbox" data-setting="remoteElevated" ${st.remoteElevated ? 'checked' : ''}>Let phones start sessions that skip permission prompts (Auto, Don't ask, Bypass)</label>
+      ${st.remoteElevated ? '<div class="err-box">With this on, anyone holding a paired phone can have Claude run commands on this PC without your approval.</div>' : ''}
+      ${!st.runInBackground ? '<div class="hint">Phones can only connect while ReCode runs. Turn on "Keep running in the tray" above so closing the window doesn\'t cut them off.</div>' : ''}
+      <div>
+        <div class="lab" style="font-size:12px;color:var(--text-2);margin-bottom:6px">Paired phones</div>
+        ${r.devices.length ? `<div class="list-plain">${r.devices.map((d) => `<div class="li" style="font-size:13px">
+          <span class="ellipsis"><b>${esc(d.name)}</b>${d.model ? ` <span class="muted">${esc(d.model)}</span>` : ''}</span>
+          ${d.online ? '<span class="pill idle">connected</span>' : ''}
+          <span class="muted nowrap" style="margin-left:auto">${d.lastSeenAt ? 'seen ' + esc(ago(d.lastSeenAt)) : ''}${d.lastIp ? ' · ' + esc(d.lastIp) : ''}</span>
+          <button class="btn sm ghost" data-act="remote-revoke" data-id="${attr(d.id)}" data-name="${attr(d.name)}">${icon('trash', 'sm')}Remove</button></div>`).join('')}</div>` : '<div class="muted" style="font-size:13px">No phones yet.</div>'}
+      </div>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button class="btn primary" data-act="remote-pair" ${r.on ? '' : 'disabled'}>${icon('plus')}Pair a phone</button>
+        <button class="btn ghost" data-act="remote-reset">${icon('refresh', 'sm')}New certificate…</button>
+      </div>
+      ${r.activity.length ? `<details><summary class="lab" style="font-size:12px;color:var(--text-2);cursor:pointer">Recent phone activity</summary><div class="list-plain" style="margin-top:6px">${r.activity.slice(0, 40).map((a) => `<div class="li" style="font-size:12px;align-items:flex-start">
+          <span class="tnum muted nowrap">${esc(fmtDateTime(a.at))}</span>
+          ${kinds[a.kind] ? `<span class="chip">${esc(kinds[a.kind])}</span>` : ''}
+          <span style="min-width:0;overflow-wrap:anywhere">${esc(a.detail || '')}</span>
+          <span class="muted nowrap" style="margin-left:auto">${esc([a.name, a.ip].filter(Boolean).join(' · '))}</span></div>`).join('')}</div></details>` : ''}
+    ` : ''}
+  </div>`;
+}
+
+async function pairDialog() {
+  let info;
+  try { info = await api('/api/remote/pair', { body: {} }); } catch (e) { toast(e.message, 'err'); return; }
+  const startCount = (S.remote && S.remote.devices.length) || 0;
+  let timer = null; let done = false;
+  const m = openModal(`
+    <div class="mh"><div><h3>Pair a phone</h3><p class="muted" style="margin:4px 0 0;font-size:13px">In the ReCode app on your phone, tap <b>Scan pairing code</b> and scan this code.</p></div></div>
+    <div class="mb" style="display:flex;flex-direction:column;align-items:center;gap:12px">
+      <div id="pair-qr" style="width:260px;height:260px;background:#fff;border-radius:8px;padding:6px">${info.svg}</div>
+      <div id="pair-left" class="muted tnum" style="font-size:13px"></div>
+      <div class="hint" style="text-align:center;max-width:380px">The code works once and expires in 2 minutes. The phone will reach this PC at ${esc(info.hosts.join(', '))}, port ${info.port}. Only show it to a phone you own.</div>
+    </div>
+    <div class="mf"><button class="btn ghost" id="pair-copy" title="For a phone that can't scan: get this link onto it (for example with a shared clipboard) and use Paste the pairing link">Copy link</button><span class="sp"></span><button class="btn ghost" data-close>Close</button></div>`, {
+    onClose: () => { clearInterval(timer); if (!done) api('/api/remote/pair/cancel', { body: {} }).catch(() => {}); loadRemote(); },
+  });
+  m.el.querySelector('#pair-copy').onclick = async () => { try { await window.launcher.copy(info.link); toast('Pairing link copied. It works once, for 2 minutes.'); } catch (e) { toast(e.message, 'err'); } };
+  const svgEl = m.el.querySelector('#pair-qr svg'); if (svgEl) { svgEl.style.width = '100%'; svgEl.style.height = '100%'; }
+  const tick = async () => {
+    const left = Math.max(0, Math.round((info.expiresAt - Date.now()) / 1000));
+    const lab = m.el.querySelector('#pair-left');
+    if (lab) lab.textContent = left ? `Expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'This code has expired. Close and pair again.';
+    if (!left) { m.el.querySelector('#pair-qr').style.opacity = '.15'; clearInterval(timer); return; }
+    try {
+      const st = await api('/api/remote');
+      S.remote = st;
+      if (st.devices.length > startCount) { done = true; const d = st.devices.slice().sort((a, b) => b.createdAt - a.createdAt)[0]; toast(`${d.name} is paired`); m.close(); }
+    } catch { /* keep trying */ }
+  };
+  tick(); timer = setInterval(tick, 1500);
 }
 
 // ---------------------------------------------------------------- launching
@@ -1397,6 +1480,17 @@ const ACTIONS = {
   'recover-dismiss': () => dismissRecovery(recoveryItems()),
   'bubble-reset': () => saveSetting('bubblePos', null),
   'focus-term': (el) => goToSession(el.dataset.sid),
+  'remote-pair': () => pairDialog(),
+  'remote-revoke': async (el) => {
+    const v = await confirmDialog({ title: `Remove ${el.dataset.name}?`, body: 'That phone loses access right away. To use it again, pair it again.', ok: 'Remove phone', danger: true });
+    if (v !== 'ok') return;
+    try { S.remote = await api('/api/remote/revoke', { body: { id: el.dataset.id } }); render(); toast('Phone removed'); } catch (e) { toast(e.message, 'err'); }
+  },
+  'remote-reset': async () => {
+    const v = await confirmDialog({ title: 'Make a new certificate?', body: 'ReCode makes a new identity for this PC and removes <b>every</b> paired phone. Use this if a phone was lost or you think the key leaked. Each phone then has to pair again.', ok: 'Make new certificate', danger: true });
+    if (v !== 'ok') return;
+    try { S.remote = await api('/api/remote/reset', { body: {} }); render(); toast('New certificate made; pair your phones again'); } catch (e) { toast(e.message, 'err'); }
+  },
 };
 
 async function stopPid(pid) {
@@ -1471,9 +1565,9 @@ document.addEventListener('change', (e) => {
   if (el.dataset.setting) {
     const k = el.dataset.setting;
     let v = el.type === 'checkbox' ? el.checked : el.value;
-    if (k === 'gapMinutes') v = Number(v);
+    if (k === 'gapMinutes' || k === 'remotePort') v = Number(v);
     if (k === 'hidePatterns') v = v.split('\n').map((x) => x.trim()).filter(Boolean);
-    saveSetting(k, v).then(() => toast('Saved'));
+    saveSetting(k, v).then(() => { toast('Saved'); if (k.startsWith('remote')) setTimeout(loadRemote, 400); });
     return;
   }
   if (el.id === 'f-time') { S.f.time = el.value; render(); }
@@ -1550,6 +1644,7 @@ let reloadTimer = null;
 function connectEvents() {
   // The main process pushes an update whenever transcripts change or a live session's status changes.
   window.launcher.onUpdate((d) => {
+    if (d.remote) { if (S.route.view === 'settings') loadRemote(); return; } // a phone connected, paired, ...
     if (S.data && (d.upd || '') !== ((S.data.meta.update && S.data.meta.update.available && S.data.meta.update.latest.version) || '')) {
       api('/api/update').then((u) => { S.data.meta.update = u; render(); }).catch(() => {});
     }

@@ -1,0 +1,128 @@
+package io.github.nebula3141.recode.ui
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import io.github.nebula3141.recode.JsonCfg
+import io.github.nebula3141.recode.LaunchOpts
+import io.github.nebula3141.recode.Live
+import io.github.nebula3141.recode.Recovery
+import io.github.nebula3141.recode.Repo
+import io.github.nebula3141.recode.Session
+import io.github.nebula3141.recode.State
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+sealed interface Route {
+    data object Home : Route
+    data object Sessions : Route
+    data object Running : Route
+    data object Projects : Route
+    data object More : Route
+    data object Prompts : Route
+    data object Timeline : Route
+    data object Insights : Route
+    data object Settings : Route
+    data class SessionR(val id: String) : Route
+}
+
+val TABS = listOf(Route.Home, Route.Sessions, Route.Running, Route.Projects, Route.More)
+
+// A launch with Remote Control that we wait on, to hand the session to the Claude app once
+// ReCode on the PC sees its claude.ai link in the transcript.
+data class Tracking(val cwd: String?, val at: Long, val known: Set<String>, val title: String)
+
+val ELEVATED = setOf("bypassPermissions", "dontAsk", "auto")
+
+// App-wide UI state and actions. Calls go through Repo to the PC; failures become toasts.
+class Ui(private val ctx: Context, private val scope: CoroutineScope) {
+    val stack = mutableStateListOf<Route>(Route.Home)
+    val route get() = stack.last()
+    var launchInit by mutableStateOf<LaunchOpts?>(null)
+    var tracking by mutableStateOf<Tracking?>(null)
+    var busy by mutableStateOf(false)
+
+    fun go(r: Route) { if (stack.last() != r) stack.add(r) }
+    fun tab(r: Route) { stack.clear(); stack.add(r) }
+    fun back(): Boolean { if (stack.size > 1) { stack.removeAt(stack.size - 1); return true }; if (route != Route.Home) { tab(Route.Home); return true }; return false }
+
+    private val state: State? get() = Repo.state.value
+    fun liveOf(id: String): Live? = state?.live?.firstOrNull { it.sessionId == id }
+    fun session(id: String): Session? = state?.let { s -> s.sessions.firstOrNull { it.id == id } ?: s.earlier.firstOrNull { it.id == id } }
+
+    private fun run(okMsg: String? = null, block: suspend () -> Unit) {
+        scope.launch {
+            try { block(); okMsg?.let { toast(ctx, it) } } catch (e: Exception) { toast(ctx, e.message ?: "Something went wrong") }
+        }
+    }
+
+    // PC defaults for new and resumed sessions, with Remote Control on: from a phone, that's
+    // how you talk to the session. Modes that skip permission prompts are left out unless the
+    // PC allows them for phones.
+    fun defaults(): LaunchOpts {
+        val st = state?.settings
+        val pm = st?.defaultPermissionMode?.takeIf { it.isNotBlank() && (it !in ELEVATED || st.remoteElevated) }
+        return LaunchOpts(model = st?.defaultModel?.ifBlank { null }, permissionMode = pm, effort = st?.defaultEffort?.ifBlank { null }, remoteControl = true)
+    }
+
+    fun newSession(cwd: String? = null) { launchInit = defaults().copy(mode = "new", cwd = cwd) }
+    fun options(s: Session, fork: Boolean = false) { launchInit = defaults().copy(mode = if (fork) "fork" else "resume", sessionId = s.id, cwd = s.cwd, title = s.title) }
+
+    fun resume(s: Session, fork: Boolean = false) = launch(defaults().copy(mode = if (fork) "fork" else "resume", sessionId = s.id, cwd = s.cwd, title = s.title))
+
+    fun launch(o: LaunchOpts) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                val known = state?.sessions?.mapNotNull { it.remoteUrl }?.toSet() ?: emptySet()
+                Repo.call { post("/api/launch", JsonCfg.encodeToJsonElement(LaunchOpts.serializer(), o)) }
+                launchInit = null
+                if (o.remoteControl == true && o.target != "desktop") tracking = Tracking(o.cwd, System.currentTimeMillis(), known, o.title ?: o.name ?: baseName(o.cwd))
+                else toast(ctx, if (o.target == "desktop") "Opened in the Claude desktop app on the PC" else "Started in a terminal on the PC")
+                runCatching { Repo.refresh() }
+            } catch (e: Exception) {
+                toast(ctx, e.message ?: "Couldn't start the session")
+            } finally { busy = false }
+        }
+    }
+
+    fun stop(pid: Int) = run("Process stopped") { Repo.call { post("/api/stop", buildJsonObject { put("pid", pid) }) }; Repo.refresh() }
+    fun showOnPc(id: String) = run { val r = Repo.call { post("/api/focus", buildJsonObject { put("sessionId", id) }, JsonObject.serializer()) }
+        toast(ctx, if ((r["result"] as? JsonPrimitive)?.content == "none") "That session isn't running on the PC" else "Brought to the front on the PC") }
+    fun ack(id: String) = run { Repo.call { post("/api/attention/ack", buildJsonObject { put("sessionId", id) }) } }
+
+    fun setMeta(id: String, patch: JsonObject, msg: String? = null) = run(msg) { Repo.call { post("/api/meta/$id", patch) }; Repo.refresh() }
+    fun pin(s: Session) = setMeta(s.id, buildJsonObject { put("pinned", !s.pinned) }, if (s.pinned) "Unpinned" else "Pinned")
+    fun hide(s: Session) = setMeta(s.id, buildJsonObject { put("hidden", !s.hidden) }, if (s.hidden) "Shown again" else "Hidden")
+
+    fun dismissRecovery(items: List<Recovery>) = run { Repo.call { post("/api/recovery/dismiss", buildJsonObject { put("keys", JsonArray(items.flatMap { it.keys }.map { JsonPrimitive(it) })) }) }; Repo.refresh() }
+    fun resumeRecovered(items: List<Recovery>) {
+        scope.launch {
+            for (r in items) {
+                val s = session(r.sessionId) ?: continue
+                try { Repo.call { post("/api/launch", JsonCfg.encodeToJsonElement(LaunchOpts.serializer(), defaults().copy(mode = "resume", sessionId = s.id, cwd = s.cwd, title = s.title))) } }
+                catch (e: Exception) { toast(ctx, e.message ?: "Couldn't resume"); return@launch }
+            }
+            toast(ctx, if (items.size == 1) "Resumed on the PC with Remote Control" else "Resumed ${items.size} sessions on the PC")
+            runCatching { Repo.refresh() }
+        }
+    }
+
+    fun savePreset(label: String, o: LaunchOpts, id: String? = null) = run("Preset saved") {
+        Repo.call { post("/api/presets", buildJsonObject { id?.let { put("id", it) }; put("label", label); put("opts", JsonCfg.encodeToJsonElement(LaunchOpts.serializer(), o.copy(mode = "new", sessionId = null))) }) }
+        Repo.refresh()
+    }
+    fun deletePreset(id: String) = run("Preset deleted") { Repo.call { delete("/api/presets/$id") }; Repo.refresh() }
+    fun rebuild() = run("Index rebuilt") { Repo.call { post("/api/rebuild", JsonObject(emptyMap())) }; Repo.refresh() }
+}
+
+val LocalUi = staticCompositionLocalOf<Ui> { error("no Ui") }

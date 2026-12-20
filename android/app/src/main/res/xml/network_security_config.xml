@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- No plain HTTP anywhere, and no user-installed CAs. The PC connection doesn't use CAs at
+     all: it is pinned to the PC's key from the pairing QR code (see Net.kt). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

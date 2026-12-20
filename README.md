@@ -23,6 +23,23 @@ A Windows desktop app for picking up Claude Code work. It lists every Claude Cod
 
 Keyboard: `Ctrl K` search everything · `N` new session · `/` search · `J`/`K` move · `Enter` resume · `F` fork · `P` pin · `O` open folder · `Esc` close.
 
+## Phone access (Android)
+
+The ReCode Android app (in [`android/`](android/)) does from your phone what ReCode does on the PC: browse and search every session, read conversations, see what's running and what needs you, start, resume or fork sessions, stop them, and see the timeline and insights. Sessions still run on the PC. Start them with **Remote Control** on (the default from the phone) and the app opens each one in the Claude app on your phone so you can keep chatting.
+
+To set it up, turn on **Settings → Phone access → Let paired phones connect** on the PC, click **Pair a phone**, and scan the QR code with the app. Windows will ask once whether ReCode may accept connections on private networks.
+
+How it's kept safe:
+
+- **Off by default.** Nothing listens until you turn it on. It only accepts connections from your local network (private addresses) and from Tailscale (100.64.0.0/10), never from the open internet, and each can be turned off.
+- **Pinned, encrypted connection.** TLS 1.3 only, with a certificate ReCode makes for this PC. The QR code carries the fingerprint of its key, so the phone talks only to this PC and a look-alike on the network gets nowhere. The private key is encrypted with Windows DPAPI.
+- **Pairing.** Each QR code is single-use, expires after two minutes and allows five tries. Each phone gets its own 256-bit key. The PC keeps only a hash of it, and you can remove any phone, or make a new certificate (which removes them all), in Settings. After repeated bad keys an address is locked out for 15 minutes.
+- **The phone can do less than the PC.** It can't change settings, run raw CLI flags, open files or folders on the PC, install updates or quit ReCode. Modes that skip permission prompts (Auto, Don't ask, Bypass) are refused unless you allow them for phones. Fields are checked so nothing can be passed to Claude Code as a flag.
+- **On the phone:** the pairing is stored encrypted with a key held in the Android Keystore and is left out of backups. An optional fingerprint or screen-lock prompt opens the app, and an optional setting keeps transcripts out of screenshots. Notifications are private on the lock screen.
+- Every phone request is logged in **Recent phone activity** on the PC.
+
+Remote Control needs the session's first message to have reached claude.ai before the link exists, so a brand-new session sent with no message takes a moment to show up in the Claude app.
+
 ## Where the data comes from
 
 Read-only, from `%USERPROFILE%\.claude`:
@@ -34,7 +51,7 @@ Read-only, from `%USERPROFILE%\.claude`:
 | `history.jsonl` | prompt history, including sessions whose transcripts were deleted ("archived") |
 | `%USERPROFILE%\.claude.json` | the list of known project folders |
 
-The launcher never writes into `.claude`. Its own state (pins, notes, tags, renames, presets, settings, index cache) lives in `%APPDATA%\ReCode\data` (or `%APPDATA%\Claude Launcher\data` if you used the app under its earlier name). Transcripts are indexed incrementally, so only new lines are read after the first run.
+The launcher never writes into `.claude`. Its own state (pins, notes, tags, renames, presets, settings, index cache, and the phone-access certificate and paired phones) lives in `%APPDATA%\ReCode\data` (or `%APPDATA%\Claude Launcher\data` if you used the app under its earlier name). Transcripts are indexed incrementally, so only new lines are read after the first run.
 
 ## Install
 
@@ -78,9 +95,13 @@ lib/focus.js          brings a session's terminal tab to the front (UI Automatio
 lib/complete.js       folder autocomplete
 lib/update.js         GitHub release check, download, verify, self-update
 lib/store.js          launcher settings, pins/notes/tags, presets
+lib/remote.js         phone access: pinned TLS server, pairing, per-phone keys, request policy
+lib/x509.js           self-signed certificate generation (no dependencies)
+lib/qr.js             QR code encoder for the pairing code (no dependencies)
 public/               the UI (plain HTML/CSS/JS, no build step)
 scripts/              icon generation, packaging, shortcut installer, demo data
 docs/                 the project website (GitHub Pages)
+android/              the Android app (Kotlin, Jetpack Compose); see android/README.md
 ```
 
 Debug: `npm start -- --shot=out.png --route=sessions` renders a view to a PNG and exits (`--js-file=check.js` runs a script in the page first). `F12` opens DevTools, `Ctrl R` reloads.

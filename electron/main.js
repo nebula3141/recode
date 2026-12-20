@@ -1,6 +1,6 @@
 'use strict';
 // ReCode — desktop app entry point (Electron main process).
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeTheme, Menu, Tray, Notification, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeTheme, Menu, Tray, Notification, nativeImage, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -14,6 +14,7 @@ else if (fs.existsSync(LEGACY_USER_DATA)) app.setPath('userData', LEGACY_USER_DA
 process.env.LAUNCHER_DATA_DIR = (!process.env.RECODE_USER_DATA && process.env.LAUNCHER_DATA_DIR) || path.join(app.getPath('userData'), 'data');
 const service = require('../lib/service');
 const store = require('../lib/store');
+const remote = require('../lib/remote');
 const bubble = require('./bubble');
 
 const ROOT = path.join(__dirname, '..');
@@ -98,6 +99,7 @@ function createWindow(opts = {}) {
   win.on('closed', () => { win = null; if (!quitting && !SHOT && !settings().runInBackground) app.quit(); });
 
   if (SHOT) {
+    win.webContents.on('console-message', (e) => console.log('page:', e.message));
     win.webContents.once('did-finish-load', () => setTimeout(async () => {
       // --js=<code> or --js-file=<path>: run in the page before capturing (for checks).
       const js = arg('js-file') ? fs.readFileSync(arg('js-file'), 'utf8') : arg('js');
@@ -222,7 +224,7 @@ function onAttention(items) {
 }
 
 function applySettings(st) {
-  if (SHOT) return;
+  if (SHOT) { if (process.env.RECODE_REMOTE_LOOPBACK === '1') remote.apply(st); return; } // phone-access tests only
   if (st.bubble) {
     bubble.create({
       hooks: {
@@ -236,12 +238,38 @@ function applySettings(st) {
     if (!st.bubblePos) bubble.moveTo(null);
     onAttention(lastAttention);
   } else bubble.destroy();
+  remote.apply(st);
   ensureTray();
   if (app.isPackaged && process.platform === 'win32') {
     try { app.setLoginItemSettings({ openAtLogin: !!st.startWithWindows, args: ['--hidden'] }); } catch { /* not allowed */ }
   }
 }
 hooks.onSettings = applySettings;
+
+// ---------- phone access ----------
+
+function configureRemote() {
+  // The TLS private key is encrypted at rest with Windows DPAPI when that is available.
+  const enc = safeStorage.isEncryptionAvailable();
+  let notifyTimer = null;
+  remote.configure({
+    dataDir: process.env.LAUNCHER_DATA_DIR,
+    handle: service.handle,
+    settings,
+    appVersion: app.getVersion(),
+    protect: enc ? (text) => safeStorage.encryptString(text) : null,
+    unprotect: (buf) => safeStorage.decryptString(buf),
+    onPaired: (d) => {
+      // Not in --shot runs: from an unpackaged electron.exe, showing a notification makes Windows add an "Electron" Start menu shortcut.
+      if (!SHOT && Notification.isSupported()) new Notification({ title: 'Phone paired with ReCode', body: `${d.name} can now use ReCode. Remove it any time in Settings > Phone access.` }).show();
+    },
+    // Phone connected, paired, removed...: let an open Settings page refresh (coalesced).
+    onChange: () => {
+      if (notifyTimer) return;
+      notifyTimer = setTimeout(() => { notifyTimer = null; if (win && !win.isDestroyed()) win.webContents.send('update', { remote: Date.now() }); }, 300);
+    },
+  });
+}
 
 // Checks GitHub for a newer release shortly after start and every 6 hours, if enabled.
 // The ticker notices a new version and tells the window.
@@ -258,16 +286,18 @@ function scheduleUpdateChecks() {
 app.whenReady().then(async () => {
   if (process.platform === 'win32') app.setAppUserModelId('io.github.nebula3141.recode'); // notifications + taskbar identity
   service.updater.configure({ version: app.getVersion(), exePath: process.execPath, packaged: app.isPackaged });
+  configureRemote();
   await service.init();
   createWindow({ hidden: START_HIDDEN });
   service.startTicker((d) => {
     if (win && !win.isDestroyed()) win.webContents.send('update', d);
     if (d.attention) onAttention(d.attention);
+    remote.broadcast(d);
   });
   applySettings(settings());
   if (!SHOT) setTimeout(() => service.warmUpFocus(), 3000); // so the first bubble click is instant
   scheduleUpdateChecks();
 });
 
-app.on('before-quit', () => { quitting = true; if (!SHOT) service.shutdown(); });
+app.on('before-quit', () => { quitting = true; remote.stop(); if (!SHOT) service.shutdown(); });
 app.on('window-all-closed', () => { if (quitting || SHOT || !settings().runInBackground) app.quit(); });
