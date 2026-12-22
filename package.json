@@ -1,12 +1,13 @@
 {
   "name": "recode",
   "productName": "ReCode",
-  "version": "1.0.0-rc.3",
+  "version": "1.0.0-rc.5",
   "description": "Browse every Claude Code session on your PC and resume any of them with one click.",
   "main": "electron/main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
+    "test": "node --test test/",
     "package": "node scripts/package.js",
     "shortcuts": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-shortcuts.ps1",
     "release": "node scripts/make-release.js"

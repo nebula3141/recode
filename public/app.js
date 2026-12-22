@@ -21,19 +21,21 @@ const S = {
   proj: { q: '', sort: 'recent', empty: false },
   insightsRange: 30,
   scrolledConvo: null,
+  remote: null, // phone access status, loaded when Settings opens
 };
 
 const VIEWS = [
   { id: 'home', label: 'Home', icon: 'home' },
   { id: 'sessions', label: 'Sessions', icon: 'list' },
   { id: 'live', label: 'Running', icon: 'pulse' },
+  { id: 'tasks', label: 'Tasks', icon: 'bolt' },
   { id: 'timeline', label: 'Timeline', icon: 'calendar' },
   { id: 'projects', label: 'Projects', icon: 'folder' },
   { id: 'prompts', label: 'Prompt history', icon: 'message' },
   { id: 'insights', label: 'Insights', icon: 'chart' },
 ];
 
-const MODELS = ['', 'opus', 'sonnet', 'haiku', 'fable', 'opusplan', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'];
+const MODELS = ['', 'opus', 'sonnet', 'haiku', 'fable', 'opusplan', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'];
 const PERMISSION_MODES = [['', 'Default (from settings)'], ['default', 'Ask for permission'], ['acceptEdits', 'Accept edits'], ['plan', 'Plan mode'], ['auto', 'Auto'], ['bypassPermissions', 'Bypass permissions (dangerous)']];
 const EFFORTS = [['', 'Default'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high'], ['max', 'Max']];
 const TERMINALS = [['wt-tab', 'Windows Terminal — new tab'], ['wt-window', 'Windows Terminal — new window'], ['console', 'PowerShell console window'], ['desktop', 'Claude desktop app']];
@@ -60,6 +62,7 @@ const settings = () => S.data.settings;
 function statusOf(s) {
   const l = liveOf(s.id);
   if (l) return l.status === 'busy' || l.status === 'waiting' || l.status === 'idle' ? l.status : 'idle';
+  if (jobOf(s.id)) return asksOf(s.id).length ? 'waiting' : 'busy';
   return s.archived ? 'archived' : 'resumable';
 }
 const STATUS_LABEL = { busy: 'Working', waiting: 'Needs you', idle: 'Idle', resumable: 'Resumable', archived: 'Archived' };
@@ -167,7 +170,7 @@ function render(resetScroll) {
   const openDetails = new Set([...view.querySelectorAll('details[open][data-k]')].map((d) => d.dataset.k));
   const viewScroll = view.scrollTop;
 
-  const fn = { home: viewHome, sessions: viewSessions, live: viewLive, timeline: viewTimeline, projects: viewProjects, prompts: viewPrompts, insights: viewInsights, settings: viewSettings }[S.route.view];
+  const fn = { home: viewHome, sessions: viewSessions, live: viewLive, tasks: viewTasks, timeline: viewTimeline, projects: viewProjects, prompts: viewPrompts, insights: viewInsights, settings: viewSettings }[S.route.view];
   view.innerHTML = fn();
 
   view.querySelectorAll('details[data-k]').forEach((d) => { if (openDetails.has(d.dataset.k)) d.open = true; });
@@ -202,6 +205,7 @@ function renderNav() {
   const counts = {
     sessions: baseSessions().filter((s) => !s.archived).length,
     live,
+    tasks: ((d.queue && d.queue.tasks) || []).filter((t) => !t.endedAt).length || null,
     projects: d.projects.filter((p) => p.sessions && !hiddenByPattern({ cwd: p.path })).length,
   };
   document.getElementById('nav').innerHTML = VIEWS.map((v) => {
@@ -220,12 +224,13 @@ function renderNav() {
 
 function renderTop() {
   const live = S.data.live;
-  const by = (st) => live.filter((l) => l.status === st).length;
+  const jobs = (S.data.jobs || []).filter((j) => !j.endedAt);
+  const by = (st) => live.filter((l) => l.status === st).length + jobs.filter((j) => (asksOf(j.sessionId).length ? 'waiting' : 'busy') === st).length;
   const parts = [];
   const up = S.data.meta.update;
   if (up && up.available) parts.push(`<button class="pill update" data-act="update-open" style="border:0;cursor:pointer" data-tip="A new ReCode release is available">${icon('down', 'xs')}Update to ${esc(up.latest.version)}</button>`);
-  if (by('waiting')) parts.push(`<button class="pill waiting" data-act="nav" data-view="live" style="border:0;cursor:pointer"><span class="dot waiting"></span>${by('waiting')} need${by('waiting') === 1 ? 's' : ''} you</button>`);
-  if (by('busy')) parts.push(`<button class="pill busy" data-act="nav" data-view="live" style="border:0;cursor:pointer"><span class="dot busy"></span>${by('busy')} working</button>`);
+  if (by('waiting')) parts.push(`<button class="pill waiting" data-act="nav" data-view="home" style="border:0;cursor:pointer"><span class="dot waiting"></span>${by('waiting')} need${by('waiting') === 1 ? 's' : ''} you</button>`);
+  if (by('busy')) parts.push(`<button class="pill busy" data-act="nav" data-view="${jobs.length ? 'home' : 'live'}" style="border:0;cursor:pointer"><span class="dot busy"></span>${by('busy')} working</button>`);
   if (by('idle')) parts.push(`<button class="pill idle" data-act="nav" data-view="live" style="border:0;cursor:pointer"><span class="dot idle"></span>${by('idle')} idle</button>`);
   document.getElementById('top-right').innerHTML = parts.join('');
 }
@@ -270,6 +275,7 @@ function liveCard(l) {
   const s = S.byId.get(l.sessionId);
   const title = (s && s.title) || l.name || 'New session';
   const st = l.status === 'busy' || l.status === 'waiting' ? l.status : 'idle';
+  const ask = asksOf(l.sessionId)[0];
   return `
   <div class="card live-card ${st}" data-sid="${s ? s.id : ''}" data-act="${s ? 'open-session' : ''}">
     <div class="row"><span class="pill ${st}"><span class="dot ${st}"></span>${esc(STATUS_LABEL[st])}${st === 'waiting' && l.waitingFor ? ' · ' + esc(l.waitingFor) : ''}</span><span class="muted" style="margin-left:auto;font-size:12px" data-tip="Last status change">${ago(l.updatedAt)}</span></div>
@@ -277,7 +283,7 @@ function liveCard(l) {
     <div class="sub"><span class="ellipsis" data-tip="${attr(l.cwd)}">${icon('folder', 'xs')} ${esc(baseName(l.cwd))}</span><span>started ${ago(l.startedAt)}</span><span class="mono">pid ${l.pid}</span></div>
     ${s && s.lastPrompt ? `<div class="muted ellipsis" style="font-size:12px">› ${esc(s.lastPrompt)}</div>` : ''}
     <div class="acts">
-      <button class="btn sm primary" data-act="focus-term" data-sid="${attr(l.sessionId)}" data-tip="Bring its terminal tab to the front">${icon('terminal', 'sm')}Go to terminal</button>
+      ${ask ? `<button class="btn sm primary" data-act="ask-open" data-id="${ask.id}">${ask.kind === 'question' ? 'Answer' : 'Review'}</button>` : ''}<button class="btn sm ${ask ? '' : 'primary'}" data-act="focus-term" data-sid="${attr(l.sessionId)}" data-tip="Bring its terminal tab to the front">${icon('terminal', 'sm')}Go to terminal</button>
       ${s ? `<button class="btn sm" data-act="open-session" data-sid="${s.id}">Details</button><button class="btn sm" data-act="fork" data-sid="${s.id}" data-tip="Open a copy of this conversation in a new terminal">${icon('fork', 'sm')}Fork</button>` : ''}
       <button class="btn sm ghost icon" data-act="open-folder" data-path="${attr(l.cwd)}" data-tip="Open folder">${icon('folder', 'sm')}</button>
       <button class="btn sm ghost icon danger" data-act="stop" data-pid="${l.pid}" data-tip="Stop this process" style="margin-left:auto">${icon('stop', 'sm')}</button>
@@ -306,13 +312,14 @@ function viewHome() {
   const resumable = all.filter((s) => !s.archived);
   const hero = resumable.find((s) => !liveOf(s.id));
   const recent = resumable.filter((s) => s !== hero && !liveOf(s.id)).slice(0, 8);
+  const calm = d.live.filter((l) => l.status !== 'waiting');
   const today0 = dayStart(now);
   const todays = all.filter((s) => (s.lastTs || 0) >= today0);
   const todayActive = todays.reduce((t, s) => t + activeInRange(s.segments, today0, now), 0);
   const h = new Date().getHours();
   const greet = h < 5 ? 'Working late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
   const sub = [
-    d.live.length ? `${d.live.length} running` : 'Nothing running',
+    d.live.length ? `${d.live.length} running` : (d.jobs || []).some((j) => !j.endedAt) ? 'Claude is working in the background' : 'Nothing running',
     todays.length ? `${fmtDur(todayActive)} active today across ${plural(todays.length, 'session')}` : 'No activity yet today',
   ].join(' · ');
 
@@ -320,9 +327,11 @@ function viewHome() {
     <div class="page-h"><div><h1>${greet}</h1><p>${esc(sub)}</p></div></div>
     <div class="grid-home">
       <div class="stack" style="gap:24px">
+        ${needsYou()}
         ${recoveryBanner()}
+        ${workingNow()}
         ${hero ? heroCard(hero) : emptyBox('No sessions yet', '<div>Start one with <b style="display:inline">New session</b>.</div>')}
-        ${d.live.length ? `<section><h2 class="sec">Running now <span class="muted">${d.live.length}</span><button class="link" data-act="nav" data-view="live">View all →</button></h2><div class="live-grid">${d.live.slice(0, 4).map(liveCard).join('')}</div></section>` : ''}
+        ${calm.length ? `<section><h2 class="sec">Running now <span class="muted">${calm.length}</span><button class="link" data-act="nav" data-view="live">View all →</button></h2><div class="live-grid">${calm.slice(0, 4).map(liveCard).join('')}</div></section>` : ''}
         <section>
           <h2 class="sec">Recent sessions<button class="link" data-act="nav" data-view="sessions">All sessions →</button></h2>
           <div class="card recent-list">${recent.length ? recent.map((s) => sessionRow(s)).join('') : '<div class="muted" style="padding:14px">Nothing else yet.</div>'}</div>
@@ -626,6 +635,7 @@ function viewSessions() {
 
 function detailHtml(id) {
   const s = S.byId.get(id);
+  if (!s && lastJobOf(id)) { const j = lastJobOf(id); return `<div class="d-head"><h2 class="d-title"><span>New session in ${esc(baseName(j.cwd))}</span></h2></div><div class="d-body"><div class="convo">${streamHtml({ id }, [])}</div>${composer({ id })}</div>`; }
   if (!s) return `<div class="detail-empty"><div><div class="big">Session not found</div>It may have been cleaned up by Claude Code.</div></div>`;
   const d = S.details[id];
   if (!d || d._rev !== S.rev) ensureDetail(id).then(() => { if (S.route.arg === id) render(); });
@@ -636,7 +646,7 @@ function detailHtml(id) {
     ['overview', 'Overview', ''],
     ...(s.archived ? [] : [['convo', 'Conversation', fmtNum(s.assistantMsgs + s.prompts)]]),
     ['prompts', 'Prompts', fmtNum(s.prompts)],
-    ...(s.archived ? [] : [['files', 'Files', fmtNum(s.files)]]),
+    ...(s.archived ? [] : [['files', 'Changes', fmtNum(s.files)]]),
   ];
   const actions = s.archived
     ? `<button class="btn primary" data-act="new-in" data-path="${attr(s.cwd)}">${icon('plus')}New session in this folder</button>
@@ -661,7 +671,7 @@ function detailHtml(id) {
   if (tab === 'overview') body = detailOverview(s, d, l);
   else if (tab === 'convo') body = detailConvo(s);
   else if (tab === 'prompts') body = detailPrompts(s, d);
-  else if (tab === 'files') body = detailFiles(s, d);
+  else if (tab === 'files') body = detailChanges(s);
 
   return `
     <div class="d-head">
@@ -743,6 +753,7 @@ function detailConvo(s) {
   if (!t || (t.size !== s.size && !t.loading)) {
     ensureTranscript(s.id, t && t.all).then(() => { if (S.route.arg === s.id && S.tab === 'convo') render(); });
   }
+  if ((!t || (!t.entries && !t.error)) && jobOf(s.id)) return `<div class="convo">${streamHtml(s, [])}</div>${composer(s)}`;
   if (!t || (!t.entries && !t.error)) return '<div class="muted">Loading conversation…</div>';
   if (t.error) return `<div class="muted">Couldn't read transcript: ${esc(t.error)}</div>`;
   const showTools = S.convo.tools;
@@ -773,7 +784,8 @@ function detailConvo(s) {
       <button class="btn sm ghost" data-act="convo-end" style="margin-left:auto">Jump to end ↓</button>
     </div>
     ${truncated ? `<div class="msg compact">— ${fmtNum(t.total - t.entries.length)} earlier entries not shown —</div>` : ''}
-    <div class="convo">${html || '<div class="muted">No messages.</div>'}</div>`;
+    <div class="convo">${html || '<div class="muted">No messages.</div>'}${streamHtml(s, t.entries)}</div>
+    ${s.supersededBy ? '' : composer(s)}`;
 }
 
 function detailPrompts(s, d) {
@@ -789,18 +801,6 @@ function detailPrompts(s, d) {
         </span></div>
       <div class="b">${esc(p.t)}</div>
     </div>`).join('')}</div>`;
-}
-
-function detailFiles(s, d) {
-  if (!d) return '<div class="muted">Loading…</div>';
-  const files = d.files || [];
-  if (!files.length) return '<div class="muted">Claude didn\'t edit or write any files in this session.</div>';
-  const root = (s.cwd || '').replace(/[\\/]+$/, '').toLowerCase();
-  return `<div class="muted" style="font-size:12px">Files Claude created or edited in this session.</div><div class="list-plain">${files.map((f) => {
-    const rel = f.toLowerCase().startsWith(root + '\\') || f.toLowerCase().startsWith(root + '/') ? f.slice(root.length + 1) : f;
-    return `<div class="li">${icon('file', 'sm')}<span class="mono ellipsis" data-tip="${attr(f)}">${esc(rel)}</span>
-      <span class="acts">${S.data.meta.tools.code ? `<button class="btn ghost sm icon" data-act="open-editor" data-path="${attr(f)}" data-tip="Open in editor">${icon('code', 'sm')}</button>` : ''}<button class="btn ghost sm icon" data-act="reveal" data-path="${attr(f)}" data-tip="Show in Explorer">${icon('folder', 'sm')}</button><button class="btn ghost sm icon" data-act="copy" data-text="${attr(f)}" data-tip="Copy path">${icon('copy', 'sm')}</button></span></div>`;
-  }).join('')}</div>`;
 }
 
 // ---------------------------------------------------------------- Live
@@ -1019,6 +1019,7 @@ function viewInsights() {
       <div class="card pad"><h2 class="sec">Tools Claude used most <span class="muted">all time</span></h2>${hbarList(tools)}</div>
       <div class="card pad"><h2 class="sec">Models <span class="muted">replies, all time</span></h2>${hbarList(models)}</div>
     </div>
+    ${usageSection(wide)}
   </div>`;
 }
 
@@ -1075,6 +1076,7 @@ function viewSettings() {
         <label class="check"><input type="checkbox" data-setting="startWithWindows" ${st.startWithWindows ? 'checked' : ''} ${m.update && m.update.kind === 'dev' ? 'disabled' : ''}>Start with Windows (tray and bubble only)</label>
         ${st.bubblePos ? '<div><button class="btn sm ghost" data-act="bubble-reset">Move bubble back to its default spot</button></div>' : ''}
       </div>
+      ${phoneCard(st)}
       <div class="card"><h3>Updates</h3>
         ${(() => { const u = m.update || {}; const kinds = { installer: 'installed with the setup program', script: 'installed with install.ps1', portable: 'portable copy', dev: 'running from source' };
           return `<div class="dim">ReCode ${esc(u.current || '')} · ${esc(kinds[u.kind] || '')}${u.checkedAt ? ` · checked ${esc(ago(u.checkedAt))}` : ''}</div>
@@ -1090,6 +1092,89 @@ function viewSettings() {
       </div>
     </div>
   </div>`;
+}
+
+// ---------------------------------------------------------------- phone access
+
+async function loadRemote() {
+  try { S.remote = await api('/api/remote'); } catch (e) { S.remote = { error: e.message, devices: [], activity: [], lan: [], tailscale: [] }; }
+  if (S.route.view === 'settings') render();
+}
+
+function phoneCard(st) {
+  const r = S.remote;
+  if (!r) { loadRemote(); }
+  const on = st.remoteEnabled;
+  const addrs = r ? [
+    st.remoteLan && r.lan.length ? `Wi-Fi ${r.lan.join(', ')}` : '',
+    st.remoteTailscale && (r.tailscaleName || r.tailscale.length) ? `Tailscale ${[r.tailscaleName, ...r.tailscale].filter(Boolean).join(', ')}` : '',
+  ].filter(Boolean) : [];
+  const kinds = { paired: 'Paired', revoked: 'Removed', action: '', failed: 'Failed', denied: 'Denied', blocked: 'Blocked', refused: 'Refused', reset: 'Reset' };
+  return `<div class="card"><h3>Phone access</h3>
+    <div class="dim" style="font-size:13px">Use ReCode from the ReCode Android app: browse sessions, get notified when Claude needs you, review changes, and start or resume sessions. The connection is encrypted and the phone is paired by QR code. Phones can connect over your Wi-Fi or Tailscale, never over the open internet.</div>
+    <label class="check"><input type="checkbox" data-setting="remoteEnabled" ${on ? 'checked' : ''}>Let paired phones connect</label>
+    ${on && r ? `
+      ${r.error ? `<div class="err-box">${esc(r.error)}</div>` : r.on ? `<div class="dim" style="font-size:13px">Listening on port <b class="tnum">${r.port}</b>${addrs.length ? ' · ' + esc(addrs.join(' · ')) : ' · no Wi-Fi or Tailscale address right now'}</div>` : ''}
+      <div class="fields-2">
+        <div class="field"><label for="s-remotePort">Port</label><input id="s-remotePort" type="number" min="1024" max="65535" class="input" data-setting="remotePort" value="${attr(st.remotePort)}"></div>
+      </div>
+      <label class="check"><input type="checkbox" data-setting="remoteLan" ${st.remoteLan ? 'checked' : ''}>Allow phones on this PC's Wi-Fi or local network</label>
+      <label class="check"><input type="checkbox" data-setting="remoteTailscale" ${st.remoteTailscale ? 'checked' : ''}>Allow phones over Tailscale (works away from home; needs Tailscale on both)</label>
+      <label class="check"><input type="checkbox" data-setting="remoteElevated" ${st.remoteElevated ? 'checked' : ''}>Let phones start sessions that skip permission prompts (Auto, Don't ask, Bypass)</label>
+      <label class="check"><input type="checkbox" data-setting="remoteApprove" ${st.remoteApprove ? 'checked' : ''}>Phones can approve and reply (answer Claude's requests, send messages, add tasks)</label>
+      ${st.remoteApprove ? '<div class="dim" style="font-size:13px">Each approval on a phone needs its fingerprint or screen lock and allows one request. It covers sessions you start from ReCode from now on: they get an extra settings file with a hook that asks ReCode. Your Claude Code settings are not changed.</div>' : ''}
+      ${st.remoteElevated ? '<div class="err-box">With this on, anyone holding a paired phone can have Claude run commands on this PC without your approval.</div>' : ''}
+      ${!st.runInBackground ? '<div class="hint">Phones can only connect while ReCode runs. Turn on "Keep running in the tray" above so closing the window doesn\'t cut them off.</div>' : ''}
+      <div>
+        <div class="lab" style="font-size:12px;color:var(--text-2);margin-bottom:6px">Paired phones</div>
+        ${r.devices.length ? `<div class="list-plain">${r.devices.map((d) => `<div class="li" style="font-size:13px">
+          <span class="ellipsis"><b>${esc(d.name)}</b>${d.model ? ` <span class="muted">${esc(d.model)}</span>` : ''}</span>
+          ${d.online ? '<span class="pill idle">connected</span>' : ''}
+          <span class="muted nowrap" style="margin-left:auto">${d.lastSeenAt ? 'seen ' + esc(ago(d.lastSeenAt)) : ''}${d.lastIp ? ' · ' + esc(d.lastIp) : ''}</span>
+          <button class="btn sm ghost" data-act="remote-revoke" data-id="${attr(d.id)}" data-name="${attr(d.name)}">${icon('trash', 'sm')}Remove</button></div>`).join('')}</div>` : '<div class="muted" style="font-size:13px">No phones yet.</div>'}
+      </div>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button class="btn primary" data-act="remote-pair" ${r.on ? '' : 'disabled'}>${icon('plus')}Pair a phone</button>
+        <button class="btn ghost" data-act="remote-reset">${icon('refresh', 'sm')}New certificate…</button>
+      </div>
+      ${r.activity.length ? `<details><summary class="lab" style="font-size:12px;color:var(--text-2);cursor:pointer">Recent phone activity</summary><div class="list-plain" style="margin-top:6px">${r.activity.slice(0, 40).map((a) => `<div class="li" style="font-size:12px;align-items:flex-start">
+          <span class="tnum muted nowrap">${esc(fmtDateTime(a.at))}</span>
+          ${kinds[a.kind] ? `<span class="chip">${esc(kinds[a.kind])}</span>` : ''}
+          <span style="min-width:0;overflow-wrap:anywhere">${esc(a.detail || '')}</span>
+          <span class="muted nowrap" style="margin-left:auto">${esc([a.name, a.ip].filter(Boolean).join(' · '))}</span></div>`).join('')}</div></details>` : ''}
+    ` : ''}
+  </div>`;
+}
+
+async function pairDialog() {
+  let info;
+  try { info = await api('/api/remote/pair', { body: {} }); } catch (e) { toast(e.message, 'err'); return; }
+  const startCount = (S.remote && S.remote.devices.length) || 0;
+  let timer = null; let done = false;
+  const m = openModal(`
+    <div class="mh"><div><h3>Pair a phone</h3><p class="muted" style="margin:4px 0 0;font-size:13px">In the ReCode app on your phone, tap <b>Scan pairing code</b> and scan this code.</p></div></div>
+    <div class="mb" style="display:flex;flex-direction:column;align-items:center;gap:12px">
+      <div id="pair-qr" style="width:260px;height:260px;background:#fff;border-radius:8px;padding:6px">${info.svg}</div>
+      <div id="pair-left" class="muted tnum" style="font-size:13px"></div>
+      <div class="hint" style="text-align:center;max-width:380px">The code works once and expires in 2 minutes. The phone will reach this PC at ${esc(info.hosts.join(', '))}, port ${info.port}. Only show it to a phone you own.</div>
+    </div>
+    <div class="mf"><button class="btn ghost" id="pair-copy" title="For a phone that can't scan: get this link onto it (for example with a shared clipboard) and use Paste the pairing link">Copy link</button><span class="sp"></span><button class="btn ghost" data-close>Close</button></div>`, {
+    onClose: () => { clearInterval(timer); if (!done) api('/api/remote/pair/cancel', { body: {} }).catch(() => {}); loadRemote(); },
+  });
+  m.el.querySelector('#pair-copy').onclick = async () => { try { await window.launcher.copy(info.link); toast('Pairing link copied. It works once, for 2 minutes.'); } catch (e) { toast(e.message, 'err'); } };
+  const svgEl = m.el.querySelector('#pair-qr svg'); if (svgEl) { svgEl.style.width = '100%'; svgEl.style.height = '100%'; }
+  const tick = async () => {
+    const left = Math.max(0, Math.round((info.expiresAt - Date.now()) / 1000));
+    const lab = m.el.querySelector('#pair-left');
+    if (lab) lab.textContent = left ? `Expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'This code has expired. Close and pair again.';
+    if (!left) { m.el.querySelector('#pair-qr').style.opacity = '.15'; clearInterval(timer); return; }
+    try {
+      const st = await api('/api/remote');
+      S.remote = st;
+      if (st.devices.length > startCount) { done = true; const d = st.devices.slice().sort((a, b) => b.createdAt - a.createdAt)[0]; toast(`${d.name} is paired`); m.close(); }
+    } catch { /* keep trying */ }
+  };
+  tick(); timer = setInterval(tick, 1500);
 }
 
 // ---------------------------------------------------------------- launching
@@ -1306,6 +1391,7 @@ async function rebuild() { toast('Rebuilding index…'); try { await api('/api/r
 async function osOpen(kind, p) { try { await api('/api/open', { body: { kind, path: p } }); } catch (e) { toast(e.message, 'err'); } }
 
 const ACTIONS = {
+  ...AGENT_ACTIONS,
   nav: (el) => go(el.dataset.view),
   'new-session': () => launchDialog(),
   'new-in': (el) => launchDialog({ cwd: el.dataset.path }),
@@ -1384,7 +1470,7 @@ const ACTIONS = {
   refresh: () => refresh(),
   rebuild: () => rebuild(),
   quit: async () => {
-    const v = await confirmDialog({ title: 'Quit ReCode?', body: 'Running Claude Code sessions keep running in their terminals.', ok: 'Quit' });
+    const v = await confirmDialog({ title: 'Quit ReCode?', body: `Running Claude Code sessions keep running in their terminals.${(S.data.jobs || []).some((j) => !j.endedAt) ? ' <b>Background replies and tasks that are still running will be stopped.</b>' : ''}`, ok: 'Quit' });
     if (v === 'ok') { try { await api('/api/quit', { body: {} }); } catch { /* exiting */ } }
   },
   palette: () => openPalette(),
@@ -1397,6 +1483,17 @@ const ACTIONS = {
   'recover-dismiss': () => dismissRecovery(recoveryItems()),
   'bubble-reset': () => saveSetting('bubblePos', null),
   'focus-term': (el) => goToSession(el.dataset.sid),
+  'remote-pair': () => pairDialog(),
+  'remote-revoke': async (el) => {
+    const v = await confirmDialog({ title: `Remove ${el.dataset.name}?`, body: 'That phone loses access right away. To use it again, pair it again.', ok: 'Remove phone', danger: true });
+    if (v !== 'ok') return;
+    try { S.remote = await api('/api/remote/revoke', { body: { id: el.dataset.id } }); render(); toast('Phone removed'); } catch (e) { toast(e.message, 'err'); }
+  },
+  'remote-reset': async () => {
+    const v = await confirmDialog({ title: 'Make a new certificate?', body: 'ReCode makes a new identity for this PC and removes <b>every</b> paired phone. Use this if a phone was lost or you think the key leaked. Each phone then has to pair again.', ok: 'Make new certificate', danger: true });
+    if (v !== 'ok') return;
+    try { S.remote = await api('/api/remote/reset', { body: {} }); render(); toast('New certificate made; pair your phones again'); } catch (e) { toast(e.message, 'err'); }
+  },
 };
 
 async function stopPid(pid) {
@@ -1471,9 +1568,9 @@ document.addEventListener('change', (e) => {
   if (el.dataset.setting) {
     const k = el.dataset.setting;
     let v = el.type === 'checkbox' ? el.checked : el.value;
-    if (k === 'gapMinutes') v = Number(v);
+    if (k === 'gapMinutes' || k === 'remotePort') v = Number(v);
     if (k === 'hidePatterns') v = v.split('\n').map((x) => x.trim()).filter(Boolean);
-    saveSetting(k, v).then(() => toast('Saved'));
+    saveSetting(k, v).then(() => { toast('Saved'); if (k.startsWith('remote')) setTimeout(loadRemote, 400); });
     return;
   }
   if (el.id === 'f-time') { S.f.time = el.value; render(); }
@@ -1550,10 +1647,14 @@ let reloadTimer = null;
 function connectEvents() {
   // The main process pushes an update whenever transcripts change or a live session's status changes.
   window.launcher.onUpdate((d) => {
+    if (d.remote) { if (S.route.view === 'settings') loadRemote(); return; } // a phone connected, paired, ...
     if (S.data && (d.upd || '') !== ((S.data.meta.update && S.data.meta.update.available && S.data.meta.update.latest.version) || '')) {
       api('/api/update').then((u) => { S.data.meta.update = u; render(); }).catch(() => {});
     }
+    if (d.job) { if (S.data) onJob(d.job); return; }
     if (S.data && d.attention) S.data.attention = d.attention;
+    if (S.data && d.approvals) S.data.approvals = d.approvals;
+    if (S.data && d.queue && d.queue.rev !== S.queueRev) { S.queueRev = d.queue.rev; api('/api/queue').then((q) => { S.data.queue = q; render(); }).catch(() => {}); }
     if (d.rev !== S.rev) {
       clearTimeout(reloadTimer);
       reloadTimer = setTimeout(() => loadState().catch(() => {}), 300);
