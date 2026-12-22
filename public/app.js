@@ -1239,7 +1239,7 @@ function launchDialog(init = {}) {
     <div class="mh"><div><h3>${s ? 'Resume with options' : presetId ? 'Edit preset' : 'New session'}</h3><p>${s ? esc(s.title) : 'Start Claude Code in any folder.'}</p></div><button class="btn ghost icon x" data-close aria-label="Close">${icon('x')}</button></div>
     <div class="mb">
       <div class="seg" id="l-mode">${modes.map(([v, l]) => `<button type="button" data-v="${v}" class="${o.mode === v ? 'on' : ''}">${l}</button>`).join('')}</div>
-      ${s ? '' : `<div class="field"><label for="l-cwd">Folder</label><div class="row"><div class="ac-wrap grow"><input id="l-cwd" class="input" placeholder="E:\\Proj\\my-app or a project name" value="${attr(o.cwd)}" autofocus><div class="ac" id="l-ac" role="listbox" hidden></div></div><button class="btn" type="button" id="l-browse">${icon('folder')}Browse…</button></div>
+      ${s ? '' : `<div class="field"><label for="l-cwd">Folder</label><div class="row"><div class="ac-wrap grow"><input id="l-cwd" class="input" placeholder="C:\\code\\my-app or a project name" value="${attr(o.cwd)}" autofocus><div class="ac" id="l-ac" role="listbox" hidden></div></div><button class="btn" type="button" id="l-browse">${icon('folder')}Browse…</button></div>
         <span class="hint ac-hint"></span></div>`}
       <div class="fields-2">
         <div class="field"><label for="l-name">Session name</label><input id="l-name" class="input" placeholder="${s ? 'Keep current name' : 'Optional'}" value="${attr(o.name)}"></div>
