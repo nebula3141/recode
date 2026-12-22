@@ -179,7 +179,7 @@ fun SessionRow(s: Session, live: Live?, onClick: () -> Unit, snippet: String? = 
                 if (s.pinned) { Icon(Icons.Filled.PushPin, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(4.dp)) }
                 Text(s.title, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             }
-            val sub = listOfNotNull(baseName(s.cwd).ifBlank { null }, s.gitBranch, if (s.prompts > 0) "${s.prompts} prompts" else null).joinToString(" · ")
+            val sub = listOfNotNull(baseName(s.cwd).ifBlank { null }, s.gitBranch, if (s.prompts > 0) "${s.prompts} ${if (s.prompts == 1) "prompt" else "prompts"}" else null).joinToString(" · ")
             Text(sub, fontSize = 12.5.sp, color = LocalTones.current.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val line = snippet ?: s.lastPrompt.takeIf { it.isNotBlank() }
             if (line != null) Text(line.replace(Regex("\\s+"), " "), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
@@ -202,6 +202,35 @@ fun Mono(text: String, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VA
 }
 
 val PagePadding = PaddingValues(horizontal = 16.dp)
+
+// ---------- diffs ----------
+
+// Lines as the PC sends them: "+added", "-removed", " same", "@@ place @@".
+@Composable
+fun DiffLine(l: String, modifier: Modifier = Modifier) {
+    val t = LocalTones.current
+    val (bg, fg) = when {
+        l.startsWith("@@") -> Color.Transparent to t.muted
+        l.startsWith("+") -> t.liveSoft to MaterialTheme.colorScheme.onSurface
+        l.startsWith("-") -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onSurface
+        else -> Color.Transparent to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Text(l.ifEmpty { " " }.replace("\t", "    "), fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp, color = fg, modifier = modifier.fillMaxWidth().background(bg).padding(horizontal = 10.dp))
+}
+
+@Composable
+fun PlusMinus(adds: Int, dels: Int) {
+    Row {
+        if (adds > 0) Text("+$adds", color = LocalTones.current.live, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+        if (adds > 0 && dels > 0) Spacer(Modifier.width(6.dp))
+        if (dels > 0) Text("−$dels", color = MaterialTheme.colorScheme.error, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+fun money(v: Double): String = if (v > 0 && v < 0.01) "<$0.01" else String.format(Locale.US, if (v >= 100) "$%,.0f" else "$%.2f", v)
+
+// What Claude may do without asking, for replies and tasks.
+val REPLY_MODES = listOf("default" to "Ask before acting", "acceptEdits" to "Accept file edits", "plan" to "Plan only")
 
 // ---------- leaving the app ----------
 

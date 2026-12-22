@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="bg">#131210</color>
+    <color name="w_text">#EDE9E3</color>
+    <color name="w_muted">#938C82</color>
+    <color name="w_wait">#E8B445</color>
+    <color name="w_bg">#1A1917</color>
+    <color name="w_btn">#292724</color>
+    <color name="w_accent">#FF5247</color>
 </resources>

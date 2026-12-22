@@ -90,6 +90,7 @@ fun pinnedClient(pin: String): OkHttpClient {
         .connectionSpecs(listOf(ConnectionSpec.Builder(ConnectionSpec.RESTRICTED_TLS).tlsVersions(TlsVersion.TLS_1_3).build()))
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .callTimeout(60, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
@@ -141,6 +142,11 @@ class Api(val pairing: Pairing) {
 
     suspend fun <T> post(path: String, body: JsonElement, de: DeserializationStrategy<T>): T =
         JsonCfg.decodeFromJsonElement(de, raw(current(), "POST", path, body).jsonObject["data"]!!)
+
+    // /remote/v1 routes answer without the { ok, data } wrapper.
+    suspend fun enrolApprover(publicKey: ByteArray) {
+        raw(current(), "POST", "/remote/v1/approver", kotlinx.serialization.json.buildJsonObject { put("publicKey", kotlinx.serialization.json.JsonPrimitive(Base64.encodeToString(publicKey, Base64.NO_WRAP))) })
+    }
 
     suspend fun post(path: String, body: JsonElement) { raw(current(), "POST", path, body) }
     suspend fun delete(path: String) { raw(current(), "DELETE", path, null) }
@@ -214,10 +220,11 @@ class Api(val pairing: Pairing) {
 }
 
 // Waits until the event stream ends; cancelling the caller closes it.
-suspend fun Api.streamUntilClosed(h: String, onUpdate: (LiveUpdate) -> Unit): Throwable? = suspendCancellableCoroutine { cont ->
+suspend fun Api.streamUntilClosed(h: String, onRun: (Run) -> Unit = {}, onUpdate: (LiveUpdate) -> Unit): Throwable? = suspendCancellableCoroutine { cont ->
     val es = events(h, object : EventSourceListener() {
         override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
             if (type == "update") runCatching { JsonCfg.decodeFromString(LiveUpdate.serializer(), data) }.onSuccess(onUpdate)
+            else if (type == "job") runCatching { JsonCfg.decodeFromString(Run.serializer(), data) }.onSuccess(onRun)
         }
         override fun onClosed(eventSource: EventSource) { if (cont.isActive) cont.resume(null) }
         override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
@@ -226,4 +233,21 @@ suspend fun Api.streamUntilClosed(h: String, onUpdate: (LiveUpdate) -> Unit): Th
         }
     })
     cont.invokeOnCancellation { es.cancel() }
+}
+
+// The PC sends its latest update as soon as the stream opens; null if it has none yet.
+suspend fun Api.firstUpdate(h: String): LiveUpdate? = kotlinx.coroutines.withTimeoutOrNull(2500) {
+    suspendCancellableCoroutine { cont ->
+        val es = events(h, object : EventSourceListener() {
+            override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
+                if (type != "update") return
+                val u = runCatching { JsonCfg.decodeFromString(LiveUpdate.serializer(), data) }.getOrNull()
+                eventSource.cancel()
+                if (cont.isActive) cont.resume(u)
+            }
+            override fun onClosed(eventSource: EventSource) { if (cont.isActive) cont.resume(null) }
+            override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) { if (cont.isActive) cont.resume(null) }
+        })
+        cont.invokeOnCancellation { es.cancel() }
+    }
 }

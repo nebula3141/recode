@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
@@ -81,7 +82,7 @@ fun RunningScreen() {
     val byId = remember(s) { s.sessions.associateBy { it.id } }
     Refreshable {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-            item { Header("Running", "${s.live.size} Claude Code ${if (s.live.size == 1) "process" else "processes"} on the PC · live") }
+            item { Header("Running", "${s.live.size} Claude Code ${if (s.live.size == 1) "process" else "processes"} on the PC · live", back = { ui.back() }) }
             if (s.live.isEmpty()) item { Empty("Nothing running", "Sessions you start or resume show up here.") }
             items(s.live, key = { it.pid }) { l ->
                 val ss = byId[l.sessionId]
@@ -102,7 +103,7 @@ fun RunningScreen() {
             }
             item {
                 Text(
-                    "To chat with a running session from this phone, it needs Remote Control. Sessions you start or resume from here have it on; for others, type /remote-control in their terminal on the PC.",
+                    "To chat with a session that is open in a terminal, it needs Remote Control. Sessions you start or resume there from this phone have it on; for others, type /remote-control in their terminal on the PC.",
                     fontSize = 12.5.sp, color = LocalTones.current.muted, modifier = Modifier.padding(16.dp),
                 )
             }
@@ -234,13 +235,15 @@ fun ProjectsScreen() {
 @Composable
 fun MoreScreen() {
     val ui = LocalUi.current
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Header("More")
         for ((r, title, sub) in listOf(
+            Triple(Route.Running, "Running on the PC", "Every open Claude Code process, to show or stop"),
+            Triple(Route.Usage, "Usage and cost", "Tokens and estimated cost by day, model and project"),
             Triple(Route.Prompts, "Prompt history", "Every prompt you've typed, including cleaned-up sessions"),
             Triple(Route.Timeline, "Timeline", "Year heatmap and what you worked on each day"),
             Triple(Route.Insights, "Insights", "Active hours, when you work, tools and models"),
-            Triple(Route.Settings, "Settings", "Paired PC, notifications, app lock"),
+            Triple(Route.Settings, "Settings", "PCs, notifications, security, updates"),
         )) {
             Column(Modifier.fillMaxWidth().clickable { ui.go(r) }.padding(horizontal = 16.dp, vertical = 14.dp)) {
                 Text(title, fontWeight = FontWeight.Medium)

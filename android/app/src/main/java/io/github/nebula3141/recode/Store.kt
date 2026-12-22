@@ -5,13 +5,14 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.jsonObject
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-// The paired PC: where to reach it, which key it must present, and this phone's key for it.
+// One paired PC: where to reach it, which key it must present, and this phone's key for it.
 @Serializable
 data class Pairing(
     val pc: String,
@@ -23,6 +24,12 @@ data class Pairing(
     val lastHost: String? = null,
 ) {
     val bearer get() = "$deviceId.$token"
+}
+
+// Every PC this phone is paired with, and the one being shown.
+@Serializable
+data class Vault(val pairings: List<Pairing> = emptyList(), val active: String? = null) {
+    val current get() = pairings.firstOrNull { it.deviceId == active } ?: pairings.firstOrNull()
 }
 
 // Pairing details are encrypted with an AES-256-GCM key that lives in the Android Keystore
@@ -48,27 +55,36 @@ object SecureStore {
         return gen.generateKey()
     }
 
-    fun load(ctx: Context): Pairing? {
-        val blob = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null) ?: return null
+    fun load(ctx: Context): Vault {
+        val blob = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null) ?: return Vault()
         return try {
             val raw = Base64.decode(blob, Base64.NO_WRAP)
             val c = Cipher.getInstance("AES/GCM/NoPadding")
             c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, raw, 0, 12))
-            JsonCfg.decodeFromString(Pairing.serializer(), String(c.doFinal(raw, 12, raw.size - 12), Charsets.UTF_8))
+            parseVault(String(c.doFinal(raw, 12, raw.size - 12), Charsets.UTF_8))
         } catch (_: Exception) {
-            null // key gone (e.g. lock screen removed on some phones): pair again
+            Vault() // key gone (e.g. lock screen removed on some phones): pair again
         }
     }
 
-    fun save(ctx: Context, p: Pairing) {
+    // Up to 1.0.0-rc.4 a single pairing was stored on its own.
+    fun parseVault(json: String): Vault {
+        val o = JsonCfg.parseToJsonElement(json).jsonObject
+        if ("pairings" in o) return JsonCfg.decodeFromJsonElement(Vault.serializer(), o)
+        val p = JsonCfg.decodeFromJsonElement(Pairing.serializer(), o)
+        return Vault(listOf(p), p.deviceId)
+    }
+
+    fun save(ctx: Context, v: Vault) {
+        if (v.pairings.isEmpty()) { clear(ctx); return }
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.ENCRYPT_MODE, key())
-        val ct = c.doFinal(JsonCfg.encodeToString(Pairing.serializer(), p).toByteArray(Charsets.UTF_8))
+        val ct = c.doFinal(JsonCfg.encodeToString(Vault.serializer(), v).toByteArray(Charsets.UTF_8))
         val blob = Base64.encodeToString(c.iv + ct, Base64.NO_WRAP)
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, blob).commit()
     }
 
-    fun clear(ctx: Context) {
+    private fun clear(ctx: Context) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
         try { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS) } catch (_: Exception) { }
     }
@@ -92,4 +108,28 @@ class Prefs(ctx: Context) {
     var openInClaudeAfterLaunch: Boolean
         get() = p.getBoolean("openClaude", true)
         set(v) { p.edit().putBoolean("openClaude", v).apply() }
+    // Session titles on the home-screen widget: off, since anyone holding the phone can read it.
+    var widgetTitles: Boolean
+        get() = p.getBoolean("widgetTitles", false)
+        set(v) { p.edit().putBoolean("widgetTitles", v).apply() }
+    var checkUpdates: Boolean
+        get() = p.getBoolean("checkUpdates", true)
+        set(v) { p.edit().putBoolean("checkUpdates", v).apply() }
+    var lastUpdateCheck: Long
+        get() = p.getLong("lastUpdateCheck", 0)
+        set(v) { p.edit().putLong("lastUpdateCheck", v).apply() }
+    // Tell me when a day's estimated cost passes this many dollars; 0 = off.
+    var costAlert: Int
+        get() = p.getInt("costAlert", 0)
+        set(v) { p.edit().putInt("costAlert", v).apply() }
+    var costAlerted: String
+        get() = p.getString("costAlerted", "") ?: ""
+        set(v) { p.edit().putString("costAlerted", v).apply() }
+    var replyMode: String
+        get() = p.getString("replyMode", "default") ?: "default"
+        set(v) { p.edit().putString("replyMode", v).apply() }
+    // What the widget and tile show while there is no connection.
+    var glance: String
+        get() = p.getString("glance", "") ?: ""
+        set(v) { p.edit().putString("glance", v).apply() }
 }

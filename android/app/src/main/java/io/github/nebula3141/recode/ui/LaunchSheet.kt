@@ -60,9 +60,10 @@ import io.github.nebula3141.recode.DirItem
 import io.github.nebula3141.recode.JsonCfg
 import io.github.nebula3141.recode.LaunchOpts
 import io.github.nebula3141.recode.Repo
+import io.github.nebula3141.recode.RunRequest
 import kotlinx.coroutines.delay
 
-private val MODELS = listOf("", "opus", "sonnet", "haiku", "fable", "opusplan", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2")
+private val MODELS = listOf("", "opus", "sonnet", "haiku", "fable", "opusplan", "claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2")
 private val PERMISSION_MODES = listOf("" to "Default (from settings)", "default" to "Ask for permission", "acceptEdits" to "Accept edits", "plan" to "Plan mode", "auto" to "Auto", "dontAsk" to "Don't ask", "bypassPermissions" to "Bypass permissions (dangerous)")
 private val EFFORTS = listOf("" to "Default", "low" to "Low", "medium" to "Medium", "high" to "High", "xhigh" to "Extra high", "max" to "Max")
 
@@ -80,6 +81,11 @@ fun LaunchSheet(init: LaunchOpts) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val final = o.copy(addDirs = dirs.lines().map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { null }, name = o.name?.ifBlank { null }, prompt = o.prompt?.ifBlank { null }, model = o.model?.ifBlank { null })
     val isSession = init.sessionId != null
+    val policy by Repo.policy.collectAsState()
+    // Without a terminal: Claude answers in the background and the chat stays in ReCode.
+    val canChat = policy.approve && !isSession && o.mode == "new"
+    var chat by remember(init) { mutableStateOf(true) }
+    val inChat = canChat && chat
 
     LaunchedEffect(final) {
         delay(300)
@@ -106,9 +112,17 @@ fun LaunchSheet(init: LaunchOpts) {
                 }
             }
 
+            if (canChat) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(chat, { chat = true }, { Text("Chat here") })
+                    FilterChip(!chat, { chat = false }, { Text("Open on the PC") })
+                }
+                if (chat) Text("Claude works in the background on the PC, and you read and reply here.", fontSize = 12.5.sp, color = LocalTones.current.muted)
+            }
+
             if (!isSession) FolderField(o.cwd ?: "") { o = o.copy(cwd = it) }
 
-            OutlinedTextField(o.prompt ?: "", { o = o.copy(prompt = it) }, Modifier.fillMaxWidth(), label = { Text("Message to send (optional)") }, minLines = 2, maxLines = 8)
+            OutlinedTextField(o.prompt ?: "", { o = o.copy(prompt = it) }, Modifier.fillMaxWidth(), label = { Text(if (inChat) "What should Claude do?" else "Message to send (optional)") }, minLines = 2, maxLines = 8)
             OutlinedTextField(o.name ?: "", { o = o.copy(name = it) }, Modifier.fillMaxWidth(), label = { Text("Session name (optional)") }, singleLine = true)
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -119,29 +133,32 @@ fun LaunchSheet(init: LaunchOpts) {
                 o = o.copy(permissionMode = it.ifBlank { null })
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            if (!inChat) Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Remote Control", fontWeight = FontWeight.Medium)
                     Text("Chat with this session from the Claude app on this phone", fontSize = 12.5.sp, color = LocalTones.current.muted)
                 }
                 Switch(o.remoteControl == true, { o = o.copy(remoteControl = it) })
             }
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (!inChat) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Open on the PC in", fontSize = 13.sp, color = LocalTones.current.muted)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(o.target != "desktop", { o = o.copy(target = null) }, { Text("Terminal") })
                     FilterChip(o.target == "desktop", { o = o.copy(target = "desktop") }, { Text("Claude desktop app") })
                 }
             }
-            OutlinedTextField(dirs, { dirs = it }, Modifier.fillMaxWidth(), label = { Text("Extra folders Claude may use (one per line)") }, minLines = 1, maxLines = 4)
+            if (!inChat) OutlinedTextField(dirs, { dirs = it }, Modifier.fillMaxWidth(), label = { Text("Extra folders Claude may use (one per line)") }, minLines = 1, maxLines = 4)
 
-            when {
+            if (!inChat) when {
                 previewErr != null -> Text(previewErr!!, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
                 preview != null -> Column { Text("Runs on the PC", fontSize = 12.sp, color = LocalTones.current.muted); Mono(preview!!) }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = { ui.launch(final) }, enabled = !ui.busy && previewErr == null && (isSession || !final.cwd.isNullOrBlank())) {
+                if (inChat) Button(onClick = {
+                    ui.send(RunRequest(final.prompt!!.trim(), cwd = final.cwd, model = final.model, permissionMode = final.permissionMode, effort = final.effort, name = final.name), null) { r -> ui.launchInit = null; ui.go(Route.SessionR(r.sessionId)) }
+                }, enabled = ui.sending == null && !final.prompt.isNullOrBlank() && !final.cwd.isNullOrBlank()) { Text(if (ui.sending != null) "Starting…" else "Start") }
+                else Button(onClick = { ui.launch(final) }, enabled = !ui.busy && previewErr == null && (isSession || !final.cwd.isNullOrBlank())) {
                     if (ui.busy) { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary); Spacer(Modifier.width(8.dp)) }
                     Text(when (o.mode) { "resume" -> "Resume"; "fork" -> "Fork"; else -> "Start" })
                 }

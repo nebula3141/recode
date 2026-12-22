@@ -291,6 +291,7 @@ app.whenReady().then(async () => {
   createWindow({ hidden: START_HIDDEN });
   service.startTicker((d) => {
     if (win && !win.isDestroyed()) win.webContents.send('update', d);
+    if (d.job) { remote.broadcast(d); return; }
     if (d.attention) onAttention(d.attention);
     remote.broadcast(d);
   });

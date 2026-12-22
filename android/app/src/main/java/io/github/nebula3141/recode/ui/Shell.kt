@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,11 +19,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -39,8 +40,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -64,29 +68,38 @@ fun AppRoot(activity: MainActivity) {
     CompositionLocalProvider(LocalUi provides ui) {
         if (pairing == null) { PairScreen(); return@CompositionLocalProvider }
 
-        LaunchedEffect(activity.openSession) {
-            activity.openSession?.let { id -> ui.tab(Route.Home); ui.go(Route.SessionR(id)); activity.openSession = null }
+        LaunchedEffect(activity.open) {
+            val t = activity.open ?: return@LaunchedEffect
+            activity.open = null
+            ui.tab(Route.Home)
+            when (t.screen) { "new" -> ui.newSession(); "usage" -> ui.go(Route.Usage); "settings" -> ui.go(Route.Settings) }
+            t.session?.let { ui.go(Route.SessionR(it)) }
+            t.approval?.let { ui.go(Route.Approval(it)) }
         }
+        var shownPc by remember { mutableStateOf(pairing?.deviceId) }
+        LaunchedEffect(pairing?.deviceId) { if (shownPc != pairing?.deviceId) { shownPc = pairing?.deviceId; ui.reset() } }
         BackHandler(enabled = ui.stack.size > 1 || ui.route != Route.Home) { ui.back() }
 
         val state by Repo.state.collectAsState()
         val conn by Repo.conn.collectAsState()
+        val queue by Repo.queue.collectAsState()
+        val policy by Repo.policy.collectAsState()
         val waiting = state?.attention?.count { it.kind == "waiting" } ?: 0
-        val running = state?.live?.size ?: 0
 
         Scaffold(
             topBar = { ConnBanner(conn) },
             bottomBar = {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 0.dp) {
+                // A request or a chat gets the whole screen.
+                if (ui.route !is Route.Approval && ui.route !is Route.SessionR) NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 0.dp) {
                     val tabOf = ui.stack.firstOrNull() ?: Route.Home
-                    fun icon(r: Route): ImageVector = when (r) { Route.Home -> Icons.Filled.Home; Route.Sessions -> Icons.AutoMirrored.Filled.List; Route.Running -> Icons.Filled.Bolt; Route.Projects -> Icons.Filled.Folder; else -> Icons.Filled.MoreHoriz }
-                    fun label(r: Route) = when (r) { Route.Home -> "Home"; Route.Sessions -> "Sessions"; Route.Running -> "Running"; Route.Projects -> "Projects"; else -> "More" }
+                    fun icon(r: Route): ImageVector = when (r) { Route.Home -> Icons.Filled.Inbox; Route.Sessions -> Icons.AutoMirrored.Filled.List; Route.Tasks -> Icons.Filled.Schedule; Route.Projects -> Icons.Filled.Folder; else -> Icons.Filled.MoreHoriz }
+                    fun label(r: Route) = when (r) { Route.Home -> "Inbox"; Route.Sessions -> "Sessions"; Route.Tasks -> "Tasks"; Route.Projects -> "Projects"; else -> "More" }
                     for (r in TABS) {
-                        val on = tabOf == r || (r == Route.More && tabOf in listOf(Route.Prompts, Route.Timeline, Route.Insights, Route.Settings))
+                        val n = when (r) { Route.Home -> waiting; Route.Tasks -> if (policy.approve) queue.waiting else 0; else -> 0 }
                         NavigationBarItem(
-                            selected = on, onClick = { ui.tab(r) }, label = { Text(label(r)) },
+                            selected = tabOf == r, onClick = { ui.tab(r) }, label = { Text(label(r)) },
                             icon = {
-                                if (r == Route.Running && running > 0) BadgedBox(badge = { Badge(containerColor = if (waiting > 0) LocalTones.current.wait else MaterialTheme.colorScheme.primary) { Text("${if (waiting > 0) waiting else running}") } }) { Icon(icon(r), null) }
+                                if (n > 0) BadgedBox(badge = { Badge(containerColor = if (r == Route.Home) LocalTones.current.wait else MaterialTheme.colorScheme.surfaceContainerHighest, contentColor = if (r == Route.Home) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurface) { Text("$n") } }) { Icon(icon(r), null) }
                                 else Icon(icon(r), null)
                             },
                         )
@@ -94,7 +107,7 @@ fun AppRoot(activity: MainActivity) {
                 }
             },
         ) { pad ->
-            Box(Modifier.padding(pad).fillMaxSize()) {
+            Box(Modifier.padding(pad).consumeWindowInsets(pad).fillMaxSize()) {
                 when (val r = ui.route) {
                     Route.Home -> HomeScreen()
                     Route.Sessions -> SessionsScreen()
@@ -105,11 +118,17 @@ fun AppRoot(activity: MainActivity) {
                     Route.Timeline -> TimelineScreen()
                     Route.Insights -> InsightsScreen()
                     Route.Settings -> SettingsScreen(activity)
-                    is Route.SessionR -> SessionScreen(r.id)
+                    Route.Tasks -> TasksScreen()
+                    Route.Usage -> UsageScreen()
+                    Route.AddPc -> PairScreen(onBack = { ui.back() })
+                    is Route.SessionR -> key(r.id) { SessionScreen(r.id) }
+                    is Route.Approval -> key(r.id) { ApprovalScreen(r.id, activity) }
                 }
             }
         }
         ui.launchInit?.let { LaunchSheet(it) }
+        ui.task?.let { TaskSheet(it) }
+        activity.shared?.let { ShareSheet(it) { activity.shared = null } }
         ui.tracking?.let { TrackingDialog(it) }
     }
 }

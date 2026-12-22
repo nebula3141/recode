@@ -3,14 +3,20 @@ package io.github.nebula3141.recode.ui
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import io.github.nebula3141.recode.ApiError
+import io.github.nebula3141.recode.Ask
+import io.github.nebula3141.recode.ImageData
 import io.github.nebula3141.recode.JsonCfg
 import io.github.nebula3141.recode.LaunchOpts
 import io.github.nebula3141.recode.Live
 import io.github.nebula3141.recode.Recovery
 import io.github.nebula3141.recode.Repo
+import io.github.nebula3141.recode.Run
+import io.github.nebula3141.recode.RunRequest
 import io.github.nebula3141.recode.Session
 import io.github.nebula3141.recode.State
 import kotlinx.coroutines.CoroutineScope
@@ -31,10 +37,17 @@ sealed interface Route {
     data object Timeline : Route
     data object Insights : Route
     data object Settings : Route
+    data object Tasks : Route
+    data object Usage : Route
+    data object AddPc : Route
     data class SessionR(val id: String) : Route
+    data class Approval(val id: String) : Route
 }
 
-val TABS = listOf(Route.Home, Route.Sessions, Route.Running, Route.Projects, Route.More)
+val TABS = listOf(Route.Home, Route.Sessions, Route.Tasks, Route.Projects, Route.More)
+
+// A task being written: for an existing session, or a new one in a folder.
+data class TaskDraft(val sessionId: String? = null, val cwd: String? = null, val text: String = "", val title: String? = null)
 
 // A launch with Remote Control that we wait on, to hand the session to the Claude app once
 // ReCode on the PC sees its claude.ai link in the transcript.
@@ -49,6 +62,12 @@ class Ui(private val ctx: Context, private val scope: CoroutineScope) {
     var launchInit by mutableStateOf<LaunchOpts?>(null)
     var tracking by mutableStateOf<Tracking?>(null)
     var busy by mutableStateOf(false)
+    var task by mutableStateOf<TaskDraft?>(null)
+
+    // Unsent replies survive moving between screens.
+    val drafts = mutableStateMapOf<String, String>()
+    val pictures = mutableStateMapOf<String, List<ImageData>>()
+    var sending by mutableStateOf<String?>(null)
 
     fun go(r: Route) { if (stack.last() != r) stack.add(r) }
     fun tab(r: Route) { stack.clear(); stack.add(r) }
@@ -63,6 +82,32 @@ class Ui(private val ctx: Context, private val scope: CoroutineScope) {
             try { block(); okMsg?.let { toast(ctx, it) } } catch (e: Exception) { toast(ctx, e.message ?: "Something went wrong") }
         }
     }
+
+    // Show nothing of the previous PC after switching.
+    fun reset() { tab(Route.Home); launchInit = null; tracking = null; task = null; drafts.clear(); pictures.clear() }
+
+    // A message Claude answers in the background on the PC, in this session or a new one.
+    fun send(r: RunRequest, key: String?, onSent: (Run) -> Unit = {}) {
+        if (sending != null) return
+        sending = key ?: ""
+        scope.launch {
+            try {
+                val run = Repo.call { post("/api/jobs", JsonCfg.encodeToJsonElement(RunRequest.serializer(), r), Run.serializer()) }
+                if (key != null) { drafts.remove(key); pictures.remove(key) }
+                Repo.started(run)
+                onSent(run)
+            } catch (e: Exception) { toast(ctx, e.message ?: "Couldn't send it") } finally { sending = null }
+        }
+    }
+    fun stopRun(id: String) = run { Repo.call { post("/api/jobs/$id/stop", JsonObject(emptyMap())) } }
+
+    fun addTask(r: RunRequest, onAdded: () -> Unit) = run("Added to tasks") { Repo.call { post("/api/queue", JsonCfg.encodeToJsonElement(RunRequest.serializer(), r)) }; onAdded() }
+    fun taskAction(id: String, action: String, done: () -> Unit) = run { Repo.call { post("/api/queue/$id", buildJsonObject { put("action", action) }) }; done() }
+    fun pauseTasks(paused: Boolean, done: () -> Unit) = run { Repo.call { post("/api/queue/pause", buildJsonObject { put("paused", paused) }) }; done() }
+
+    fun deny(ask: Ask) = run("Denied") { answered(ask.id) { Repo.answer(ask.id, "deny", Repo.askDetail(ask.id).digest) } }
+    // Someone may have answered on the PC in the meantime: then it just leaves the list.
+    suspend fun answered(id: String, block: suspend () -> Unit) { try { block() } catch (e: ApiError) { if (e.status == 410 || e.status == 404) Repo.dropAsk(id); throw e } }
 
     // PC defaults for new and resumed sessions, with Remote Control on: from a phone, that's
     // how you talk to the session. Modes that skip permission prompts are left out unless the

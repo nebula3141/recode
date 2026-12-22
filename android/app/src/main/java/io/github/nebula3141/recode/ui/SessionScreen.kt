@@ -2,7 +2,6 @@ package io.github.nebula3141.recode.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,40 +12,36 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.CallSplit
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import io.github.nebula3141.recode.Entry
 import io.github.nebula3141.recode.Live
 import io.github.nebula3141.recode.Repo
+import io.github.nebula3141.recode.Run
 import io.github.nebula3141.recode.Session
 import io.github.nebula3141.recode.SessionDetail
 import io.github.nebula3141.recode.Transcript
@@ -77,7 +73,12 @@ fun SessionScreen(id: String) {
     val ui = LocalUi.current
     val ctx = LocalContext.current
     val st by Repo.state.collectAsState()
-    val s = st?.let { x -> x.sessions.firstOrNull { it.id == id } ?: x.earlier.firstOrNull { it.id == id } }
+    val runs by Repo.runs.collectAsState()
+    val asks by Repo.asks.collectAsState()
+    val features by Repo.features.collectAsState()
+    val run = runs.firstOrNull { it.sessionId == id }
+    // A session just started in the background is here before its transcript is.
+    val s = st?.let { x -> x.sessions.firstOrNull { it.id == id } ?: x.earlier.firstOrNull { it.id == id } } ?: run?.let { Session(id = id, title = it.prompt.lineSequence().first().take(80), cwd = it.cwd) }
     val live = st?.live?.firstOrNull { it.sessionId == id }
     var tab by rememberSaveable(id) { mutableStateOf(0) }
     var detail by remember(id) { mutableStateOf<SessionDetail?>(null) }
@@ -88,9 +89,9 @@ fun SessionScreen(id: String) {
     var confirmStop by remember { mutableStateOf<Live?>(null) }
     val rev = st?.meta?.rev
 
-    LaunchedEffect(id, rev) { runCatching { Repo.call { get("/api/session/$id", SessionDetail.serializer()) } }.onSuccess { detail = it } }
-    LaunchedEffect(id, rev, all, tab) {
-        if (tab == 1) runCatching { Repo.call { get("/api/session/$id/transcript" + if (all) "" else "?limit=400", Transcript.serializer()) } }.onSuccess { transcript = it }
+    LaunchedEffect(id, rev, tab) { if (tab == 2) runCatching { Repo.call { get("/api/session/$id", SessionDetail.serializer()) } }.onSuccess { detail = it } }
+    LaunchedEffect(id, rev, all, run?.status) {
+        runCatching { Repo.call { get("/api/session/$id/transcript" + if (all) "" else "?limit=400", Transcript.serializer()) } }.onSuccess { transcript = it }.onFailure { if (transcript == null && run != null) transcript = Transcript() }
     }
 
     if (s == null) {
@@ -101,44 +102,49 @@ fun SessionScreen(id: String) {
         return
     }
 
-    Column(Modifier.fillMaxSize()) {
-        Header(s.title, listOfNotNull(baseName(s.cwd), s.gitBranch).joinToString(" · "), back = { ui.back() }) {
-            IconButton(onClick = { ui.pin(s) }) { Icon(Icons.Filled.PushPin, if (s.pinned) "Unpin" else "Pin", tint = if (s.pinned) MaterialTheme.colorScheme.primary else LocalTones.current.muted) }
+    Column(Modifier.fillMaxSize().imePadding()) {
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { ui.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            Column(Modifier.weight(1f)) {
+                Text(s.title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(listOfNotNull(baseName(s.cwd), s.gitBranch, live?.let { "open on the PC" } ?: run?.takeIf { it.status == "running" }?.let { "working" }).joinToString(" · "), fontSize = 12.5.sp, color = LocalTones.current.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
                 DropdownMenu(menu, { menu = false }) {
+                    if (live != null) {
+                        s.remoteUrl?.let { url -> DropdownMenuItem({ Text("Open in Claude") }, { menu = false; ui.ack(s.id); openRemote(ctx, url) }) }
+                        DropdownMenuItem({ Text("Show on PC") }, { menu = false; ui.showOnPc(s.id) })
+                        DropdownMenuItem({ Text("Stop") }, { menu = false; confirmStop = live })
+                    } else if (!s.archived) {
+                        DropdownMenuItem({ Text("Resume on the PC") }, { menu = false; ui.resume(s) }, enabled = !ui.busy)
+                        DropdownMenuItem({ Text("Resume with options…") }, { menu = false; ui.options(s) })
+                        DropdownMenuItem({ Text("Fork…") }, { menu = false; ui.options(s, fork = true) })
+                    }
+                    DropdownMenuItem({ Text("New session here") }, { menu = false; ui.newSession(s.cwd) })
+                    HorizontalDivider()
+                    DropdownMenuItem({ Text(if (s.pinned) "Unpin" else "Pin") }, { menu = false; ui.pin(s) })
                     DropdownMenuItem({ Text("Rename") }, { menu = false; edit = "alias" })
                     DropdownMenuItem({ Text("Note") }, { menu = false; edit = "note" })
                     DropdownMenuItem({ Text("Tags") }, { menu = false; edit = "tags" })
                     DropdownMenuItem({ Text(if (s.hidden) "Show in lists" else "Hide from lists") }, { menu = false; ui.hide(s) })
-                    if (!s.archived) DropdownMenuItem({ Text("Fork with options…") }, { menu = false; ui.options(s, fork = true) })
                 }
             }
         }
-        // Actions
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            StatusPill(statusOf(s, live), if (live?.status == "waiting") live.waitingFor else null)
-            if (live != null) {
-                s.remoteUrl?.let { url -> Button(onClick = { ui.ack(s.id); openRemote(ctx, url) }) { Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Open in Claude") } }
-                OutlinedButton(onClick = { ui.showOnPc(s.id) }) { Icon(Icons.Filled.DesktopWindows, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Show on PC") }
-                OutlinedButton(onClick = { confirmStop = live }) { Icon(Icons.Filled.Stop, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Stop") }
-            } else if (!s.archived) {
-                Button(onClick = { ui.resume(s) }, enabled = !ui.busy) { Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Resume") }
-                OutlinedButton(onClick = { ui.resume(s, fork = true) }, enabled = !ui.busy) { Icon(Icons.AutoMirrored.Filled.CallSplit, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Fork") }
-                OutlinedButton(onClick = { ui.options(s) }) { Icon(Icons.Filled.Tune, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Options…") }
-            } else {
-                OutlinedButton(onClick = { ui.newSession(s.cwd) }) { Text("New session here") }
-            }
-        }
-        val tabs = listOf("Overview", "Conversation", "Prompts", "Files")
-        PrimaryScrollableTabRow(selectedTabIndex = tab, edgePadding = 16.dp, containerColor = MaterialTheme.colorScheme.background, divider = {}) {
-            tabs.forEachIndexed { i, t -> Tab(tab == i, { tab = i }, text = { Text(t) }) }
+        val tabs = listOf("Chat", if ("changes" in features) "Changes" else "Files", "Details")
+        PrimaryTabRow(selectedTabIndex = tab, containerColor = MaterialTheme.colorScheme.background, divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant) }) {
+            tabs.forEachIndexed { i, t -> Tab(tab == i, { tab = i }, text = { Text(t) }, unselectedContentColor = LocalTones.current.muted) }
         }
         when (tab) {
-            0 -> Overview(s, detail)
-            1 -> Conversation(transcript, all) { all = true }
-            2 -> PromptList(detail)
-            else -> FileList(detail)
+            0 -> {
+                Box(Modifier.weight(1f)) { Conversation(transcript, run, all) { all = true } }
+                asks.firstOrNull { it.sessionId == id }?.let { ask ->
+                    Column(Modifier.fillMaxWidth().background(LocalTones.current.waitSoft).padding(horizontal = 16.dp, vertical = 8.dp)) { AskBody(ask, asks.count { it.sessionId == id }) }
+                }
+                Composer(s, live, run)
+            }
+            1 -> if ("changes" in features) ChangesTab(id, rev) else { LaunchedEffect(id) { runCatching { Repo.call { get("/api/session/$id", SessionDetail.serializer()) } }.onSuccess { detail = it } }; FileList(detail) }
+            else -> Details(s, detail)
         }
     }
 
@@ -168,7 +174,8 @@ fun SessionScreen(id: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Overview(s: Session, d: SessionDetail?) {
+private fun Details(s: Session, d: SessionDetail?) {
+    var prompts by remember { mutableStateOf(false) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         s.awaySummary?.takeIf { it.isNotBlank() }?.let { recap ->
             item {
@@ -207,26 +214,59 @@ private fun Overview(s: Session, d: SessionDetail?) {
         d?.tools?.takeIf { it.isNotEmpty() }?.let { tools ->
             item { SectionTitle("Tools used"); Text(tools.entries.sortedByDescending { it.value }.take(12).joinToString(" · ") { "${it.key} ${it.value}" }, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
+        val list = d?.prompts.orEmpty().filter { it.c == 0 }
+        if (list.isNotEmpty()) {
+            item { SectionTitle("Your prompts (${list.size})") { TextButton(onClick = { prompts = !prompts }) { Text(if (prompts) "Hide" else "Show") } } }
+            if (prompts) items(list) { p ->
+                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    SelectionContainer { Text(p.t, fontSize = 14.sp) }
+                    p.ts?.let { Text(fmtDateTime(it), fontSize = 12.sp, color = LocalTones.current.muted) }
+                }
+            }
+        }
         item { SectionTitle("Folder"); Mono(s.cwd ?: "—") }
         item { SectionTitle("Session id"); Mono(s.id) }
     }
 }
 
+// The transcript, then what a background run has said that isn't in it yet.
 @Composable
-private fun Conversation(t: Transcript?, all: Boolean, loadAll: () -> Unit) {
-    if (t == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { androidx.compose.material3.CircularProgressIndicator() }; return }
-    if (t.entries.isEmpty()) { Empty("No conversation", "The transcript isn't available, or it has no messages yet."); return }
-    val state = rememberLazyListState(initialFirstVisibleItemIndex = maxOf(0, t.entries.size))
-    var tools by remember { mutableStateOf(true) }
-    LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+private fun Conversation(t: Transcript?, run: Run?, all: Boolean, loadAll: () -> Unit) {
+    if (t == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return }
+    val recent = run?.takeIf { it.status == "running" || System.currentTimeMillis() - (it.endedAt ?: 0) < 15_000 || (it.status == "failed" && t.entries.none { e -> (e.ts ?: 0) > (run.endedAt ?: 0) }) }
+    if (t.entries.isEmpty() && recent == null) { Empty("No conversation", "The transcript isn't available, or it has no messages yet."); return }
+    var tools by rememberSaveable { mutableStateOf(true) }
+    val shown = remember(t, tools) { t.entries.filter { tools || it.k != "tool" } }
+    val tail = t.entries.takeLast(12)
+    val prompt = recent?.takeIf { r -> tail.none { it.k == "user" && (it.ts ?: 0) >= r.startedAt - 2000 } }?.prompt
+    val said = recent?.text?.trim()?.takeIf { x -> x.isNotEmpty() && tail.none { it.k == "assistant" && it.text?.trim()?.endsWith(x) == true } }
+
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = maxOf(0, shown.size))
+    val atEnd by remember { derivedStateOf { val l = state.layoutInfo; (l.visibleItemsInfo.lastOrNull()?.index ?: 0) >= l.totalItemsCount - 2 } }
+    // Follow new text while the end is in view; scrolling up stops that.
+    var follow by remember { mutableStateOf(true) }
+    LaunchedEffect(state.isScrollInProgress) { if (state.isScrollInProgress) follow = false else if (atEnd) follow = true }
+    LaunchedEffect(shown.size, said?.length, recent?.activity, prompt) { if (follow && state.layoutInfo.totalItemsCount > 0) state.scrollToItem(state.layoutInfo.totalItemsCount - 1) }
+
+    LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!all && t.total > t.entries.size) TextButton(onClick = loadAll) { Text("Load all ${t.total} entries") }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = { tools = !tools }) { Text(if (tools) "Hide tool calls" else "Show tool calls") }
+                if (t.entries.any { it.k == "tool" }) TextButton(onClick = { tools = !tools }) { Text(if (tools) "Hide tool calls" else "Show tool calls") }
             }
         }
-        items(t.entries.filter { tools || it.k != "tool" }) { e -> EntryView(e) }
+        items(shown) { e -> EntryView(e) }
+        if (!prompt.isNullOrBlank()) item { EntryView(Entry(k = "user", text = prompt)) }
+        if (said != null) item { EntryView(Entry(k = "assistant", text = said)) }
+        if (recent?.status == "running") item {
+            Row(Modifier.padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = LocalTones.current.busy); Spacer(Modifier.width(10.dp))
+                Text(recent.activity ?: "Working", fontSize = 13.sp, color = LocalTones.current.muted)
+            }
+        }
+        if (recent?.status == "failed") item { EntryView(Entry(k = "error", text = recent.error ?: "The run failed on the PC")) }
+        item { Spacer(Modifier.size(1.dp)) }
     }
 }
 
@@ -269,21 +309,6 @@ fun Markdownish(text: String) {
             parts.forEachIndexed { i, p ->
                 if (i % 2 == 1) Mono(p.substringAfter('\n', p).trimEnd())
                 else if (p.isNotBlank()) Text(p.trim().replace(Regex("\\*\\*(.+?)\\*\\*"), "$1").replace(Regex("(?m)^#{1,6} "), ""), fontSize = 14.sp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun PromptList(d: SessionDetail?) {
-    if (d == null) return
-    val list = d.prompts.filter { it.c == 0 }
-    if (list.isEmpty()) { Empty("No prompts"); return }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
-        items(list) { p ->
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                SelectionContainer { Text(p.t, fontSize = 14.sp) }
-                p.ts?.let { Text(fmtDateTime(it), fontSize = 12.sp, color = LocalTones.current.muted) }
             }
         }
     }

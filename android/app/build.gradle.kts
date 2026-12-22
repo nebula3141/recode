@@ -14,7 +14,7 @@ val signing = Properties().apply {
 
 // Same version as the desktop app: read from the repo's package.json ("1.0.0-rc.4").
 // versionCode orders releases: 1.0.0-rc.4 -> 10000004, 1.0.0 -> 10000099, 1.0.1 -> 10001099.
-val appVersion: String = Regex("\"version\"\\s*:\\s*\"([^\"]+)\"")
+val appVersion: String = (findProperty("testVersion") as String?) ?: Regex("\"version\"\\s*:\\s*\"([^\"]+)\"")
     .find(rootProject.file("../package.json").readText())!!.groupValues[1]
 val appVersionCode: Int = Regex("""^(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?""").find(appVersion)!!.destructured
     .let { (ma, mi, pa, rc) -> ma.toInt() * 10_000_000 + mi.toInt() * 100_000 + pa.toInt() * 1_000 + (rc.toIntOrNull() ?: 99) }
@@ -31,6 +31,7 @@ android {
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersion
+        buildConfigField("String", "RELEASES_URL", "\"https://api.github.com/repos/nebula3141/recode/releases?per_page=15\"")
     }
 
     signingConfigs {
@@ -45,6 +46,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Test the updater against a local folder: -PreleasesUrl=http://localhost:8099/releases.json
+            (findProperty("releasesUrl") as String?)?.let { buildConfigField("String", "RELEASES_URL", "\"$it\"") }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -53,7 +58,7 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

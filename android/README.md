@@ -1,6 +1,6 @@
 # ReCode for Android
 
-ReCode on your phone: browse, search and read your Claude Code sessions, see what's running and what needs you, and start, resume, fork or stop sessions on your PC. Sessions started with Remote Control open in the Claude app on the phone, so you can keep chatting from there.
+ReCode on your phone: an inbox of what needs you, chat with your Claude Code sessions, allow or deny what Claude asks, review its changes, queue tasks, and browse, start, resume, fork or stop sessions on your PC. Sessions open in a terminal can continue in the Claude app through Remote Control.
 
 The app talks only to ReCode on your own PC, over your Wi-Fi or Tailscale. See [Phone access](../README.md#phone-access-android) in the main README for how pairing and security work.
 
@@ -13,6 +13,14 @@ Requires Android 11 (API 30) or newer.
 3. Check the PC name, then tap **Pair**.
 
 To reach the PC away from home, install Tailscale on both and sign in to the same tailnet. The pairing code already includes the PC's Tailscale name and address, and the app tries every address it knows.
+
+## Approve and reply
+
+Turn on **Phones can approve and reply** on the PC (Settings → Phone access). It needs a screen lock on the phone. Notifications cover the PC the app is currently showing; if you pair with several, switch at the top of the Inbox. Only sessions started by ReCode can be answered from here.
+
+## Updates
+
+Settings → Updates checks ReCode's GitHub releases (once a day, or when you tap it). A download is installed only if its SHA-256 matches the release's `SHA256SUMS.txt`, it is newer, and it is signed with the same key as the installed app. Android then asks you to confirm.
 
 ## Build
 
@@ -50,7 +58,8 @@ Then `.\gradlew.bat assembleRelease` writes `app\build\outputs\apk\release\app-r
 - **No backups.** App data is excluded from cloud backup and device-to-device transfer, so the access key can't be restored to another phone.
 - **App lock** (on by default when the phone has a screen lock). Fingerprint, face or the screen lock is asked for when the app opens and after 2 minutes in the background.
 - **Hide from screenshots** (optional) keeps transcripts out of screenshots, screen recordings and the app switcher.
-- **Notifications** show only "Claude needs you" on a locked screen. Turning them on keeps one connection to the PC open in the background, with a silent ongoing notification.
+- **Approvals** are signed by a second key in the Android Keystore that only works right after your fingerprint, face or screen lock, once per request. The signature covers the request's id and contents, your decision and your answers. Other apps can't draw over the approval screen (Android 12+).
+- **Notifications** say only "Claude needs you" while the phone is locked. Turning them on keeps one connection to the PC open in the background, with a silent ongoing notification.
 - If the PC removes the phone, the app deletes its pairing at once and says so. If the PC makes a new certificate, the app refuses to connect (the key no longer matches) until you pair again.
 
 ## Layout
@@ -63,10 +72,14 @@ app/src/main/java/io/github/nebula3141/recode/
   Repo.kt           connection state, reconnects with backoff, live state shared by all screens
   Store.kt          Keystore-encrypted pairing storage, preferences
   Models.kt         JSON models for the PC's API
-  Notifier.kt       "needs you" / "finished" notifications
+  ApproveKey.kt     the per-PC signing key for approvals
+  Updater.kt        checks, verifies and installs new versions
+  Glances.kt        home-screen widget and Quick Settings tile
+  Images.kt         shrinks pictures before sending
+  Notifier.kt       notifications: needs you, finished, cost, updates
   WatchService.kt   foreground service that keeps the connection while notifications are on
-  ui/               Compose screens: pairing, home, sessions, session detail, running,
-                    projects, timeline, insights, prompt history, launch options, settings
+  ui/               Compose screens: pairing, inbox, chat, changes, approvals, tasks, usage,
+                    sessions, projects, timeline, insights, sharing, settings
 ```
 
 ## Testing against demo data

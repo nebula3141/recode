@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Shield
@@ -23,6 +24,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -49,7 +51,7 @@ import io.github.nebula3141.recode.parsePairLink
 import kotlinx.coroutines.launch
 
 @Composable
-fun PairScreen() {
+fun PairScreen(onBack: (() -> Unit)? = null) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var link by remember { mutableStateOf<PairLink?>(null) }
@@ -68,10 +70,18 @@ fun PairScreen() {
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Spacer(Modifier.height(24.dp))
-        Text(">_", fontSize = 40.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-        Text("ReCode", fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
-        Text("Your Claude Code sessions, from your phone. Pair this phone with ReCode on your PC to get started.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (onBack == null) {
+            Spacer(Modifier.height(24.dp))
+            Text(">_", fontSize = 40.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            Text("ReCode", fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
+            Text("Your Claude Code sessions, from your phone. Pair this phone with ReCode on your PC to get started.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                Text("Add a PC", fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Text("ReCode shows one PC at a time. Switch from the inbox or in Settings.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
 
         val removed by Repo.removed.collectAsState()
         removed?.let { msg ->
@@ -123,7 +133,7 @@ fun PairScreen() {
             title = { Text("Pair with ${l.pc}?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("This phone will be able to see your Claude Code sessions on this PC and start or resume them.")
+                    Text("This phone will be able to see your Claude Code sessions on this PC and start or resume them. Approving and replying stay off until you allow them on the PC.")
                     Text("Addresses: ${l.hosts.joinToString(", ")} · port ${l.port}", fontSize = 12.sp, color = LocalTones.current.muted)
                     if (working) Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("Pairing…") }
                 }

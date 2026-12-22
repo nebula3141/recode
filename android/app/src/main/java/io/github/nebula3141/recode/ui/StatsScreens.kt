@@ -205,7 +205,7 @@ fun InsightsScreen() {
 }
 
 @Composable
-private fun Stat(label: String, value: String, modifier: Modifier) {
+fun Stat(label: String, value: String, modifier: Modifier) {
     Column(modifier.clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(12.dp)) {
         Text(label, fontSize = 11.5.sp, color = LocalTones.current.muted, maxLines = 1)
         Text(value, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -213,10 +213,11 @@ private fun Stat(label: String, value: String, modifier: Modifier) {
 }
 
 @Composable
-private fun Bars(values: List<Float>, modifier: Modifier) {
+fun Bars(values: List<Float>, modifier: Modifier, picked: Int? = null, onPick: ((Int) -> Unit)? = null) {
     val color = MaterialTheme.colorScheme.primary
     val grid = LocalTones.current.line
-    Canvas(modifier.fillMaxWidth()) {
+    val tap = if (onPick == null) Modifier else Modifier.pointerInput(values.size) { detectTapGestures { p -> if (values.isNotEmpty()) onPick((p.x / size.width * values.size).toInt().coerceIn(0, values.size - 1)) } }
+    Canvas(modifier.fillMaxWidth().then(tap)) {
         val max = values.maxOrNull()?.takeIf { it > 0 } ?: 1f
         val n = values.size.coerceAtLeast(1)
         val slot = size.width / n
@@ -224,13 +225,13 @@ private fun Bars(values: List<Float>, modifier: Modifier) {
         drawLine(grid, Offset(0f, size.height), Offset(size.width, size.height), 1f)
         values.forEachIndexed { i, v ->
             val h = size.height * v / max
-            if (h > 0) drawRoundRect(color, Offset(i * slot + (slot - bw) / 2, size.height - h), Size(bw, h), CornerRadius(2f))
+            if (h > 0) drawRoundRect(if (picked == null || picked == i) color else color.copy(alpha = 0.4f), Offset(i * slot + (slot - bw) / 2, size.height - h), Size(bw, h), CornerRadius(2f))
         }
     }
 }
 
 @Composable
-private fun Meter(label: String, value: String, frac: Float) {
+fun Meter(label: String, value: String, frac: Float) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)) {
         Row { Text(label, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis); Text(value, fontSize = 13.sp, color = LocalTones.current.muted) }
         Box(Modifier.fillMaxWidth().height(5.dp).padding(top = 1.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)) {

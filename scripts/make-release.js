@@ -19,7 +19,11 @@ const run = (cmd, args, shell = false) => execFileSync(cmd, args, { cwd: ROOT, s
 console.log(`Building ReCode ${version}`);
 run(require('electron'), [path.join('scripts', 'make-icon.js')]);
 fs.rmSync(OUT, { recursive: true, force: true });
-run('npx', ['electron-builder', '--win', '--x64', '--publish', 'never'], process.platform === 'win32'); // npx is a .cmd shim
+// electron-builder trims package.json for the packaged app; never let that reach the source file.
+const PKG = path.join(ROOT, 'package.json');
+const pkg = fs.readFileSync(PKG);
+try { run('npx', ['electron-builder', '--win', '--x64', '--publish', 'never'], process.platform === 'win32'); } // npx is a .cmd shim
+finally { if (!fs.readFileSync(PKG).equals(pkg)) { fs.rmSync(PKG); fs.writeFileSync(PKG, pkg); console.warn('The build changed package.json; put it back.'); } }
 
 for (const f of ['install.ps1', 'uninstall.ps1']) fs.copyFileSync(path.join(ROOT, f), path.join(OUT, f));
 
@@ -32,7 +36,7 @@ if (!process.argv.includes('--no-android')) {
   const apk = path.join(AND, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
   fs.rmSync(apk, { force: true });
   const gradlew = `"${path.join(AND, process.platform === 'win32' ? 'gradlew.bat' : 'gradlew')}"`; // full path: cmd may not search the current folder
-  execFileSync(gradlew, ['clean', 'assembleRelease', '--console=plain'], { cwd: AND, stdio: 'inherit', shell: process.platform === 'win32' });
+  execFileSync(gradlew, ['assembleRelease', '--console=plain'], { cwd: AND, stdio: 'inherit', shell: process.platform === 'win32' });
   if (!fs.existsSync(apk)) { console.error('The Android build did not produce a signed app-release.apk.'); process.exit(1); }
   fs.copyFileSync(apk, path.join(OUT, `ReCode-${version}-android.apk`));
 }
