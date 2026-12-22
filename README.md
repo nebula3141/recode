@@ -30,6 +30,13 @@ Keyboard: `Ctrl K` search everything · `N` new session · `/` search · `J`/`K`
 
 ## Phone access (Android)
 
+<p>
+  <img src="docs/img/phone-inbox.webp" width="200" alt="Inbox with a request waiting">
+  <img src="docs/img/phone-approve.webp" width="200" alt="Reviewing an edit before allowing it">
+  <img src="docs/img/phone-changes.webp" width="200" alt="Diffs on the phone">
+  <img src="docs/img/phone-usage.webp" width="200" alt="Usage and cost">
+</p>
+
 The ReCode Android app (in [`android/`](android/)) does from your phone what ReCode does on the PC: browse and search every session, read conversations, start, resume, fork or stop them, and see changes, usage, the timeline and insights. Sessions still run on the PC. With **Phones can approve and reply** on, you can also:
 
 - **allow or deny** what Claude asks, from the notification or the inbox, after seeing the full command, edit or plan
@@ -38,6 +45,8 @@ The ReCode Android app (in [`android/`](android/)) does from your phone what ReC
 - glance at a **home-screen widget** or **Quick Settings tile**, and pair with **several PCs**
 
 A session that's open in a terminal on the PC can't be replied to from ReCode, so that two copies never write to it. Start those with **Remote Control** and the app opens them in the Claude app instead.
+
+Get `ReCode-<version>-android.apk` from [Releases](https://github.com/nebula3141/recode/releases) on your phone, open it, and allow installing from your browser or file manager. Later versions update from inside the app.
 
 To set it up, turn on **Settings → Phone access → Let paired phones connect** on the PC, click **Pair a phone**, and scan the QR code with the app. To approve and reply from the phone, also turn on **Phones can approve and reply** there. Windows will ask once whether ReCode may accept connections on private networks.
 

@@ -219,12 +219,12 @@ button.chip:hover { color: var(--text); }
 .left-off + .left-off { margin-top: -8px; }
 .hero .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
-.live-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.live-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(400px, 100%), 1fr)); gap: 12px; }
 .live-card { padding: 14px; display: flex; flex-direction: column; gap: 8px; cursor: pointer; }
 .live-card:hover { border-color: var(--line-2); }
 .live-card .t { font-weight: 600; font-size: 13.5px; }
 .live-card .sub { color: var(--muted); font-size: 12px; display: flex; gap: 10px; flex-wrap: wrap; }
-.live-card .acts { display: flex; gap: 6px; margin-top: 2px; }
+.live-card .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 .live-card.waiting { border-color: color-mix(in srgb, var(--wait) 45%, var(--line)); }
 
 /* session rows */

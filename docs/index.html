@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ReCode — pick up where you left off in Claude Code</title>
-<meta name="description" content="ReCode is a Windows desktop app that finds every Claude Code session on your PC, shows what each one was doing and when, and resumes any of them in a terminal with one click.">
+<meta name="description" content="ReCode is a Windows desktop app that finds every Claude Code session on your PC, shows what each one was doing and when, and resumes any of them with one click. Approve, reply and review from the PC or your Android phone.">
 <meta property="og:title" content="ReCode">
-<meta property="og:description" content="Every Claude Code session on your PC, and one click to resume it.">
+<meta property="og:description" content="Every Claude Code session on your PC: resume, approve, reply and review, from the PC or your phone.">
 <meta property="og:image" content="img/home.png">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <style>
@@ -86,6 +86,13 @@
   .pill.wait { color: var(--wait); background: rgba(232, 180, 69, 0.13); }
   .pill.idle { color: var(--live); background: rgba(76, 195, 134, 0.13); }
 
+  /* phone screenshots */
+  .phones { display: grid; grid-template-columns: repeat(4, 1fr); gap: 22px; margin-top: 44px; }
+  .phones figure { margin: 0; }
+  .phones img { border-radius: 24px; border: 1px solid var(--line-2); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5); }
+  .phones figcaption { margin-top: 14px; color: var(--text-2); font-size: 15px; }
+  @media (max-width: 880px) { .phones { grid-template-columns: repeat(2, 1fr); gap: 18px; } }
+
   /* principles */
   .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 36px; }
   @media (max-width: 880px) { .grid3 { grid-template-columns: 1fr; } }
@@ -129,6 +136,7 @@
     <a class="brand" href="#"><img src="icon.svg" alt="">ReCode</a>
     <nav>
       <a class="opt" href="#features">Features</a>
+      <a href="#android">Android</a>
       <a class="opt" href="#how">How it works</a>
       <a href="#install">Install</a>
       <a href="https://github.com/nebula3141/recode">GitHub</a>
@@ -141,7 +149,7 @@
     <div class="wrap">
       <div class="eyebrow"><span class="dot"></span>A desktop home for Claude Code</div>
       <h1>Pick up <em>exactly</em> where you left off.</h1>
-      <p class="lede">ReCode finds every Claude Code session on your PC, shows what each one was doing and when, and resumes any of them in a terminal with one click.</p>
+      <p class="lede">ReCode finds every Claude Code session on your PC, shows what each one was doing and when, and resumes any of them with one click. Answer Claude from the app, or from your phone.</p>
       <div class="cta">
         <a class="btn primary" href="#install">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 5-5m-5 5-5-5M5 21h14"/></svg>
@@ -153,13 +161,52 @@
         </a>
       </div>
       <div class="term"><b>&gt;</b> claude --resume 40ec7303-…&nbsp; <span class="muted">— without hunting for the id</span></div>
-      <div class="shot"><img src="img/home.png" width="1440" height="900" alt="ReCode home screen: the session you last left with Claude's recap, two running sessions, recent sessions and today's activity"></div>
+      <div class="shot"><img src="img/home.png" width="1440" height="900" alt="ReCode home screen: an edit waiting for approval, the session you last left, a running session and today's activity"></div>
     </div>
   </div>
 
   <section id="features">
     <div class="wrap">
       <div class="feature">
+        <div class="copy">
+          <div class="kicker">Approve</div>
+          <h2>Answer Claude without finding the terminal.</h2>
+          <p class="muted">When a session you started from ReCode asks for permission, has a question or wants a plan approved, you see exactly what it wants to do and answer it there.</p>
+          <ul>
+            <li>The full command, edit or plan, with hidden characters made visible</li>
+            <li>Allow one request at a time, or deny it and say why</li>
+            <li>The terminal prompt keeps working too; the first answer counts</li>
+          </ul>
+        </div>
+        <div class="shot"><img src="img/approve.png" width="1440" height="900" loading="lazy" alt="A request to edit a file, shown as a diff with Deny and Allow once buttons"></div>
+      </div>
+
+      <div class="feature flip">
+        <div class="copy">
+          <div class="kicker">Changes</div>
+          <h2>See what Claude changed.</h2>
+          <p class="muted">Every file edited in a session as a diff, next to the folder's git branch and uncommitted changes.</p>
+          <ul>
+            <li>Read-only: ReCode never touches your repository</li>
+          </ul>
+        </div>
+        <div class="shot"><img src="img/changes.png" width="1440" height="900" loading="lazy" alt="A session's Changes tab with two diffs and the git status"></div>
+      </div>
+
+      <div class="feature">
+        <div class="copy">
+          <div class="kicker">Tasks</div>
+          <h2>Line up work and walk away.</h2>
+          <p class="muted">Queue prompts to run one after another, at a set time, or when another session finishes. If one fails, the rest wait for you.</p>
+          <ul>
+            <li>Reply to any session that isn't open in a terminal and watch the answer arrive</li>
+            <li>ReCode has to be running, and still asks before Claude does anything that needs permission</li>
+          </ul>
+        </div>
+        <div class="shot"><img src="img/tasks.png" width="1440" height="900" loading="lazy" alt="The task queue with three scheduled tasks"></div>
+      </div>
+
+      <div class="feature flip">
         <div class="copy">
           <div class="kicker">Sessions</div>
           <h2>Every session, with the context to choose.</h2>
@@ -173,7 +220,7 @@
         <div class="shot"><img src="img/sessions.png" width="1440" height="900" loading="lazy" alt="Sessions list grouped by day, with a detail pane showing recap, last message and stats"></div>
       </div>
 
-      <div class="feature flip">
+      <div class="feature">
         <div class="copy">
           <div class="kicker">Conversation</div>
           <h2>Read back before you jump in.</h2>
@@ -182,7 +229,7 @@
         <div class="shot"><img src="img/conversation.png" width="1440" height="900" loading="lazy" alt="A session's conversation with prompts, Claude replies, tool calls and a recap"></div>
       </div>
 
-      <div class="feature">
+      <div class="feature flip">
         <div class="copy">
           <div class="kicker">Running</div>
           <h2>Know which session needs you.</h2>
@@ -192,7 +239,7 @@
         <div class="shot"><img src="img/running.png" width="1440" height="900" loading="lazy" alt="Running sessions with Working and Needs you states"></div>
       </div>
 
-      <div class="feature flip">
+      <div class="feature">
         <div class="copy">
           <div class="kicker">Timeline</div>
           <h2>What was active, and when.</h2>
@@ -201,16 +248,16 @@
         <div class="shot"><img src="img/timeline.png" width="1440" height="900" loading="lazy" alt="Activity heatmap and a per-day chart of active sessions"></div>
       </div>
 
-      <div class="feature">
+      <div class="feature flip">
         <div class="copy">
           <div class="kicker">Insights</div>
           <h2>Where your time actually went.</h2>
-          <p class="muted">Active hours per day, when in the day you work, time per project, and the tools and models Claude used — over 7 days, 30, 90 or all time.</p>
+          <p class="muted">Active hours per day, when in the day you work, time per project, and the tools and models Claude used — over 7 days, 30, 90 or all time. Plus tokens and estimated cost by day, model and project.</p>
         </div>
         <div class="shot"><img src="img/insights.png" width="1440" height="900" loading="lazy" alt="Insights: active hours per day, prompts by hour, time per project"></div>
       </div>
 
-      <div class="feature flip">
+      <div class="feature">
         <div class="copy">
           <div class="kicker">Light or dark</div>
           <h2>Fits in next to your terminal.</h2>
@@ -221,11 +268,28 @@
     </div>
   </section>
 
+  <section id="android">
+    <div class="wrap">
+      <div class="kicker">Android app</div>
+      <h2>Your sessions, from the sofa.</h2>
+      <p class="muted" style="max-width: 720px">Pair your phone by scanning a QR code. It talks only to your own PC, over your Wi-Fi or Tailscale, with an encrypted connection locked to that PC. Allowing a request needs your fingerprint or screen lock every time.</p>
+      <div class="phones">
+        <figure><img src="img/phone-inbox.webp" width="540" height="1200" loading="lazy" alt="Inbox on the phone, with a request waiting"><figcaption>An inbox of what needs you, what's working and what's done</figcaption></figure>
+        <figure><img src="img/phone-approve.webp" width="540" height="1200" loading="lazy" alt="Approval screen showing an edit as a diff"><figcaption>See the exact change, then allow it once or deny it</figcaption></figure>
+        <figure><img src="img/phone-changes.webp" width="540" height="1200" loading="lazy" alt="Diffs on the phone"><figcaption>Review diffs and git status</figcaption></figure>
+        <figure><img src="img/phone-usage.webp" width="540" height="1200" loading="lazy" alt="Usage and cost on the phone"><figcaption>Usage and cost, with an optional daily alert</figcaption></figure>
+      </div>
+      <p class="muted" style="margin-top: 30px; max-width: 720px">Also: reply by typing, dictating or sending a picture, queue tasks, share from other apps, a home-screen widget, a Quick Settings tile, and more than one PC. Phone access is off until you turn it on.</p>
+      <div class="cta left"><a class="btn primary" href="https://github.com/nebula3141/recode/releases/download/v1.0.0-rc.5/ReCode-1.0.0-rc.5-android.apk">Download the APK</a><a class="btn" href="https://github.com/nebula3141/recode#phone-access-android">Set it up</a></div>
+      <p class="muted" style="margin-top: 16px; font-size: 15px">Android 11 or newer. Needs ReCode on your PC.</p>
+    </div>
+  </section>
+
   <section id="how">
     <div class="wrap">
       <div class="kicker">How it works</div>
       <h2>Reads what Claude Code already keeps.</h2>
-      <p class="muted" style="max-width: 680px">No account, no server, no telemetry. ReCode indexes the files Claude Code writes to <code>%USERPROFILE%\.claude</code> and never modifies them.</p>
+      <p class="muted" style="max-width: 680px">No account, no cloud server, no telemetry. ReCode indexes the files Claude Code writes to <code>%USERPROFILE%\.claude</code> and never modifies them.</p>
       <div class="grid3">
         <div class="card">
           <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Indexed incrementally</h3>
@@ -268,7 +332,7 @@
         <div class="req">
           <span>Windows 10 or 11, x64</span>
           <span>Claude Code (<code>claude</code>) on PATH, or its path set in Settings</span>
-          <span>Builds are not code-signed yet: SmartScreen may ask you to confirm (More info &rarr; Run anyway). Every file's SHA-256 is listed in the release.</span>
+          <span>Windows builds are not code-signed yet: SmartScreen may ask you to confirm (More info &rarr; Run anyway). Every file's SHA-256 is listed in the release.</span>
         </div>
       </div>
       <div class="steps">
