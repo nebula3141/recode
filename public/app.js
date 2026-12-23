@@ -282,6 +282,7 @@ function liveCard(l) {
     <div class="t ellipsis">${esc(title)}</div>
     <div class="sub"><span class="ellipsis" data-tip="${attr(l.cwd)}">${icon('folder', 'xs')} ${esc(baseName(l.cwd))}</span><span>started ${ago(l.startedAt)}</span><span class="mono">pid ${l.pid}</span></div>
     ${s && s.lastPrompt ? `<div class="muted ellipsis" style="font-size:12px">› ${esc(s.lastPrompt)}</div>` : ''}
+    ${l.extra && l.extra.length ? `<div class="row" style="font-size:12.5px;gap:8px"><span class="grow">Open in ${l.extra.length + 1} terminals. Only the newest one works properly.</span><button class="btn sm" data-act="close-extra" data-pid="${l.pid}">Close the older ${l.extra.length === 1 ? 'one' : 'ones'}</button></div>` : ''}
     <div class="acts">
       ${ask ? `<button class="btn sm primary" data-act="ask-open" data-id="${ask.id}">${ask.kind === 'question' ? 'Answer' : 'Review'}</button>` : ''}<button class="btn sm ${ask ? '' : 'primary'}" data-act="focus-term" data-sid="${attr(l.sessionId)}" data-tip="Bring its terminal tab to the front">${icon('terminal', 'sm')}Go to terminal</button>
       ${s ? `<button class="btn sm" data-act="open-session" data-sid="${s.id}">Details</button><button class="btn sm" data-act="fork" data-sid="${s.id}" data-tip="Open a copy of this conversation in a new terminal">${icon('fork', 'sm')}Fork</button>` : ''}
@@ -1194,6 +1195,8 @@ async function doLaunch(opts) {
   lastLaunch = { key, at: Date.now() };
   try {
     const r = await api('/api/launch', { body: o });
+    if (r.already === 'running') { toast('It\'s already open, so here is its terminal'); goToSession(r.sessionId); return true; }
+    if (r.already) { toast('It\'s already starting in a terminal'); return true; }
     const where = { 'wt-tab': 'a Windows Terminal tab', 'wt-window': 'a new Windows Terminal window', console: 'a PowerShell window', desktop: 'the Claude desktop app', terminal: 'a terminal' }[r.how] || r.how;
     toast(`${o.mode === 'fork' ? 'Forked' : o.mode === 'resume' ? 'Resumed' : o.mode === 'continue' ? 'Continued' : 'Started'} in ${where}`);
     return true;
@@ -1225,7 +1228,7 @@ async function resumeSession(id, { fork = false, force = false } = {}) {
     if (v === 'ok') return goToSession(id);
     if (v === 'alt') fork = true; else return;
   }
-  return doLaunch({ ...defaultsFromSettings(), mode: fork ? 'fork' : 'resume', sessionId: id, cwd: s.cwd, title: s.title });
+  return doLaunch({ ...defaultsFromSettings(), mode: fork ? 'fork' : 'resume', sessionId: id, cwd: s.cwd, title: s.title, ...(force && !fork ? { copy: true } : {}) });
 }
 
 function launchDialog(init = {}) {
@@ -1447,6 +1450,7 @@ const ACTIONS = {
     ]);
   },
   stop: (el) => stopPid(Number(el.dataset.pid)),
+  'close-extra': (el) => closeExtra(Number(el.dataset.pid)),
   tab: (el) => { S.tab = el.dataset.v; S.scrolledConvo = null; render(); },
   'convo-tools': (el) => { S.convo.tools = el.checked; render(); },
   'convo-all': async (el) => { await ensureTranscript(el.dataset.sid, true); render(); },
@@ -1495,6 +1499,15 @@ const ACTIONS = {
     try { S.remote = await api('/api/remote/reset', { body: {} }); render(); toast('New certificate made; pair your phones again'); } catch (e) { toast(e.message, 'err'); }
   },
 };
+
+// The same session opened more than once: keep the newest copy.
+async function closeExtra(pid) {
+  const l = S.data.live.find((x) => x.pid === pid);
+  if (!l || !l.extra) return;
+  const v = await confirmDialog({ title: 'Close the older copies?', body: 'This session is open in more than one terminal. The older ones will be closed, cutting off anything they are doing. The newest stays open.', ok: 'Close them', danger: true });
+  if (v !== 'ok') return;
+  try { for (const p of l.extra) await api('/api/stop', { body: { pid: p } }); toast('Closed'); setTimeout(loadState, 800); } catch (e) { toast(e.message, 'err'); }
+}
 
 async function stopPid(pid) {
   const l = S.data.live.find((x) => x.pid === pid);

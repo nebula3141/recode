@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import io.github.nebula3141.recode.HistoryEntry
 import io.github.nebula3141.recode.History
 import io.github.nebula3141.recode.Live
+import io.github.nebula3141.recode.linkOf
 import io.github.nebula3141.recode.Repo
 import io.github.nebula3141.recode.SearchResults
 import io.github.nebula3141.recode.Session
@@ -93,8 +94,12 @@ fun RunningScreen() {
                         Text(ss?.title ?: l.name ?: "Claude Code", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(listOfNotNull(baseName(l.cwd), "pid ${l.pid}", l.startedAt?.let { "started ${ago(it)}" }).joinToString(" · "), fontSize = 12.5.sp, color = tones.muted)
                         ss?.lastPrompt?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp)) }
+                        if (l.extra.isNotEmpty()) Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Open in ${l.extra.size + 1} terminals. Only the newest works properly.", fontSize = 13.sp, color = tones.wait, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { ui.closeExtra(l) }) { Text("Close older") }
+                        }
                         Row(Modifier.padding(top = 10.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ss?.remoteUrl?.let { url -> OutlinedButton(onClick = { openRemote(ctx, url) }) { Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Open in Claude") } }
+                            linkOf(ss, l)?.let { url -> OutlinedButton(onClick = { openRemote(ctx, url) }) { Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Open in Claude") } }
                             OutlinedButton(onClick = { ui.showOnPc(l.sessionId) }) { Icon(Icons.Filled.DesktopWindows, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Show on PC") }
                             OutlinedButton(onClick = { confirmStop = l }) { Icon(Icons.Filled.Stop, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Stop") }
                         }
@@ -103,7 +108,7 @@ fun RunningScreen() {
             }
             item {
                 Text(
-                    "To chat with a session that is open in a terminal, it needs Remote Control. Sessions you start or resume there from this phone have it on; for others, type /remote-control in their terminal on the PC.",
+                    "To chat with a session that is open in a terminal, it needs Remote Control. Sessions you start or resume there from this phone have it on; for others, open the session and use Reconnect, or type /remote-control in their terminal on the PC.",
                     fontSize = 12.5.sp, color = LocalTones.current.muted, modifier = Modifier.padding(16.dp),
                 )
             }

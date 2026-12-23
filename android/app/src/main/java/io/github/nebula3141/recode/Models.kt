@@ -70,7 +70,14 @@ data class Live(
     val waitingFor: String? = null,
     val startedAt: Long? = null,
     val updatedAt: Long? = null,
+    val remote: Boolean? = null,    // Remote Control connected; null when the PC can't tell
+    val remoteUrl: String? = null,
+    val extra: List<Int> = emptyList(), // older copies of the same session in other terminals
 )
+
+// The claude.ai link to chat with a session, or null if it wouldn't lead anywhere: an ended
+// session's link opens a stopped session in the Claude app.
+fun linkOf(s: Session?, l: Live?): String? = if (l == null || l.remote == false) null else l.remoteUrl ?: s?.remoteUrl
 
 @Serializable
 data class Attention(
@@ -388,4 +395,9 @@ data class LaunchOpts(
     val target: String? = null, // null = terminal on the PC, "desktop" = Claude desktop app
     val remoteControl: Boolean? = null,
     val addDirs: List<String>? = null,
+    val restart: Boolean? = null, // close the terminal it's open in first
 )
+
+// already: null = a terminal was opened, "running" = it was open, "starting" = it's on its way.
+@Serializable
+data class LaunchResult(val already: String? = null, val sessionId: String? = null)

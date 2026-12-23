@@ -130,6 +130,7 @@ fun AppRoot(activity: MainActivity) {
         ui.task?.let { TaskSheet(it) }
         activity.shared?.let { ShareSheet(it) { activity.shared = null } }
         ui.tracking?.let { TrackingDialog(it) }
+        ui.reconnect?.let { ReconnectDialog(it) }
     }
 }
 
