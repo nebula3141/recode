@@ -115,13 +115,15 @@ class Api(val pairing: Pairing) {
             ?: "The PC answered with an error ($code)"
     }
 
-    private suspend fun raw(h: String, method: String, path: String, body: JsonElement?, auth: Boolean = true): JsonElement = withContext(Dispatchers.IO) {
+    private suspend fun raw(h: String, method: String, path: String, body: JsonElement?, auth: Boolean = true, requestId: String? = null): JsonElement = withContext(Dispatchers.IO) {
         val rb = Request.Builder().url(url(h, path))
         if (auth) rb.header("Authorization", "Bearer ${pairing.bearer}")
         when (method) {
             "GET" -> rb.get()
             "DELETE" -> rb.delete()
-            else -> rb.post((body ?: JsonObject(emptyMap())).toString().toRequestBody(JSON_TYPE))
+            // The connection can drop after the PC got the request, and OkHttp then sends it
+            // again. The PC acts on each id once.
+            else -> rb.header("X-Recode-Request", requestId ?: java.util.UUID.randomUUID().toString()).post((body ?: JsonObject(emptyMap())).toString().toRequestBody(JSON_TYPE))
         }
         try {
             http.newCall(rb.build()).execute().use { res ->
@@ -140,8 +142,8 @@ class Api(val pairing: Pairing) {
     suspend fun <T> get(path: String, de: DeserializationStrategy<T>): T =
         JsonCfg.decodeFromJsonElement(de, raw(current(), "GET", path, null).jsonObject["data"]!!)
 
-    suspend fun <T> post(path: String, body: JsonElement, de: DeserializationStrategy<T>): T =
-        JsonCfg.decodeFromJsonElement(de, raw(current(), "POST", path, body).jsonObject["data"]!!)
+    suspend fun <T> post(path: String, body: JsonElement, de: DeserializationStrategy<T>, requestId: String? = null): T =
+        JsonCfg.decodeFromJsonElement(de, raw(current(), "POST", path, body, requestId = requestId).jsonObject["data"]!!)
 
     // /remote/v1 routes answer without the { ok, data } wrapper.
     suspend fun enrolApprover(publicKey: ByteArray) {

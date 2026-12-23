@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.nebula3141.recode.Entry
 import io.github.nebula3141.recode.Live
+import io.github.nebula3141.recode.linkOf
 import io.github.nebula3141.recode.Repo
 import io.github.nebula3141.recode.Run
 import io.github.nebula3141.recode.Session
@@ -113,8 +114,9 @@ fun SessionScreen(id: String) {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
                 DropdownMenu(menu, { menu = false }) {
                     if (live != null) {
-                        s.remoteUrl?.let { url -> DropdownMenuItem({ Text("Open in Claude") }, { menu = false; ui.ack(s.id); openRemote(ctx, url) }) }
+                        linkOf(s, live)?.let { url -> DropdownMenuItem({ Text("Open in Claude") }, { menu = false; ui.ack(s.id); openRemote(ctx, url) }) }
                         DropdownMenuItem({ Text("Show on PC") }, { menu = false; ui.showOnPc(s.id) })
+                        if ("restart" in features) DropdownMenuItem({ Text("Reconnect") }, { menu = false; ui.reconnect = s }, enabled = !ui.busy)
                         DropdownMenuItem({ Text("Stop") }, { menu = false; confirmStop = live })
                     } else if (!s.archived) {
                         DropdownMenuItem({ Text("Resume on the PC") }, { menu = false; ui.resume(s) }, enabled = !ui.busy)

@@ -44,7 +44,7 @@ The ReCode Android app (in [`android/`](android/)) does from your phone what ReC
 - **queue tasks**, and **share** text, links or screenshots from other apps to a session
 - glance at a **home-screen widget** or **Quick Settings tile**, and pair with **several PCs**
 
-A session that's open in a terminal on the PC can't be replied to from ReCode, so that two copies never write to it. Start those with **Remote Control** and the app opens them in the Claude app instead.
+A session that's open in a terminal on the PC can't be replied to from ReCode, so that two copies never write to it. Start those with **Remote Control** and the app opens them in the Claude app instead. A session is only ever opened in one terminal: resuming one that's already open takes you to it. If the Claude app says a session has stopped or that another connection took over, tap **Reconnect** in ReCode, which closes its terminal and opens it again with Remote Control on.
 
 Get `ReCode-<version>-android.apk` from [Releases](https://github.com/nebula3141/recode/releases) on your phone, open it, and allow installing from your browser or file manager. Later versions update from inside the app.
 

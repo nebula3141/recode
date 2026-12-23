@@ -13,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -60,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import io.github.nebula3141.recode.ImageData
 import io.github.nebula3141.recode.Images
 import io.github.nebula3141.recode.Live
+import io.github.nebula3141.recode.linkOf
 import io.github.nebula3141.recode.Repo
 import io.github.nebula3141.recode.Run
 import io.github.nebula3141.recode.RunRequest
@@ -78,9 +81,15 @@ fun Composer(s: Session, live: Live?, run: Run?) {
     when {
         s.archived -> Strip("Only the prompts of this session are left, so it can't be continued.") { OutlinedButton(onClick = { ui.newSession(s.cwd) }) { Text("New session here") } }
         // Two copies of Claude must never write to one session.
-        live != null -> Strip(if (s.remoteUrl != null) "Open in a terminal on the PC. Reply through Remote Control." else "Open in a terminal on the PC. Reply there, or type /remote-control in it to chat from here.") {
-            s.remoteUrl?.let { url -> Button(onClick = { ui.ack(s.id); openRemote(ctx, url) }) { Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Open in Claude") } }
+        live != null -> Strip(when {
+            live.extra.isNotEmpty() -> "Open in ${live.extra.size + 1} terminals on the PC, and only the newest works properly. Reconnect closes them all and opens it once."
+            linkOf(s, live) != null -> "Open in a terminal on the PC. Chat with it in the Claude app. If that says it has stopped, use Reconnect."
+            "restart" in features -> "Open in a terminal on the PC without Remote Control. Reconnect to chat from here."
+            else -> "Open in a terminal on the PC. Reply there, or type /remote-control in it to chat from here."
+        }) {
+            if (live.extra.isEmpty()) linkOf(s, live)?.let { url -> Button(onClick = { ui.ack(s.id); openRemote(ctx, url) }) { Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Open in Claude") } }
             OutlinedButton(onClick = { ui.showOnPc(s.id) }) { Icon(Icons.Filled.DesktopWindows, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Show on PC") }
+            if ("restart" in features) OutlinedButton(onClick = { ui.reconnect = s }, enabled = !ui.busy) { Text("Reconnect") }
         }
         st == null -> Unit
         "reply" !in features -> Strip("Update ReCode on the PC to reply from here.") { OutlinedButton(onClick = { ui.resume(s) }, enabled = !ui.busy) { Text("Resume on the PC") } }
@@ -89,11 +98,12 @@ fun Composer(s: Session, live: Live?, run: Run?) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Strip(text: String, actions: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow).padding(horizontal = 16.dp, vertical = 12.dp)) {
         Text(text, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { actions() }
+        FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { actions() }
     }
 }
 

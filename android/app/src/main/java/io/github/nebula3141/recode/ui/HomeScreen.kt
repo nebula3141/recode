@@ -60,6 +60,7 @@ import io.github.nebula3141.recode.Attention
 import io.github.nebula3141.recode.Conn
 import io.github.nebula3141.recode.JsonCfg
 import io.github.nebula3141.recode.LaunchOpts
+import io.github.nebula3141.recode.linkOf
 import io.github.nebula3141.recode.Pairing
 import io.github.nebula3141.recode.Repo
 import io.github.nebula3141.recode.Run
@@ -228,7 +229,7 @@ fun AttentionCard(a: Attention, s: Session?) {
             else {
                 Row(Modifier.padding(top = 8.dp)) { StatusPill(Status.Waiting, a.waitingFor) }
                 Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val url = s?.remoteUrl
+                    val url = linkOf(s, ui.liveOf(a.sessionId))
                     if (url != null) Button(onClick = { ui.ack(a.sessionId); openRemote(ctx, url) }) { Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Open in Claude") }
                     if (a.pid > 0) OutlinedButton(onClick = { ui.showOnPc(a.sessionId) }) { Icon(Icons.Filled.DesktopWindows, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Show on PC") }
                 }

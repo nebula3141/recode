@@ -16,9 +16,9 @@ const settings = { remoteEnabled: true, remoteLan: true, remoteTailscale: false,
 const calls = []; let token; let stream;
 const REQUEST = { id: 'a1', summary: 'SECRET-COMMAND' };
 
-function call(method, p, body) {
+function call(method, p, body, extra = {}) {
   return new Promise((resolve, reject) => {
-    const r = https.request({ host: '127.0.0.1', port: settings.remotePort, path: p, method, rejectUnauthorized: false, headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) } }, (res) => {
+    const r = https.request({ host: '127.0.0.1', port: settings.remotePort, path: p, method, rejectUnauthorized: false, headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}), ...extra } }, (res) => {
       if (p.includes('events')) return resolve(res);
       let d = ''; res.on('data', (x) => { d += x; }); res.on('end', () => resolve({ status: res.statusCode, body: d ? JSON.parse(d) : null }));
     });
@@ -67,4 +67,13 @@ test('launch options cannot smuggle flags or skip permissions', () => {
   assert.throws(() => R.cleanLaunch({ prompt: '--dangerously-skip-permissions' }, settings), { status: 400 });
   assert.throws(() => R.cleanLaunch({ extraArgs: '--x' }, settings), { status: 403 });
   assert.throws(() => R.cleanLaunch({ permissionMode: 'bypassPermissions' }, settings), { status: 403 });
+});
+
+test('a request sent twice over a shaky connection is done once', async () => {
+  const n = () => calls.filter((c) => c === '/api/launch').length; const before = n();
+  const body = { mode: 'new', cwd: process.cwd(), restart: true, copy: true };
+  const [a, b] = await Promise.all([call('POST', '/api/launch', body, { 'x-recode-request': 'same-request-1' }), call('POST', '/api/launch', body, { 'x-recode-request': 'same-request-1' })]);
+  assert.strictEqual(a.status, 200); assert.deepStrictEqual(a.body, b.body); assert.strictEqual(n(), before + 1);
+  assert.strictEqual(a.body.data.b.restart, true); assert.ok(!('copy' in a.body.data.b)); // a second copy can't be asked for from a phone
+  await call('POST', '/api/launch', body, { 'x-recode-request': 'another-request' }); assert.strictEqual(n(), before + 2);
 });

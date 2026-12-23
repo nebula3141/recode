@@ -60,6 +60,8 @@ import io.github.nebula3141.recode.DirItem
 import io.github.nebula3141.recode.JsonCfg
 import io.github.nebula3141.recode.LaunchOpts
 import io.github.nebula3141.recode.Repo
+import io.github.nebula3141.recode.Session
+import io.github.nebula3141.recode.linkOf
 import io.github.nebula3141.recode.RunRequest
 import kotlinx.coroutines.delay
 
@@ -232,25 +234,35 @@ fun TrackingDialog(t: Tracking) {
     val ctx = LocalContext.current
     val st by Repo.state.collectAsState()
     var timedOut by remember(t) { mutableStateOf(false) }
-    val found = remember(st, t) {
-        st?.sessions?.filter { s -> s.remoteUrl != null && s.remoteUrl !in t.known && (s.lastTs ?: 0) >= t.at - 15_000 && (t.cwd == null || projectKey(s.cwd) == projectKey(t.cwd)) }
-            ?.maxByOrNull { it.lastTs ?: 0 }
+    var settled by remember(t) { mutableStateOf(false) }
+    val features by Repo.features.collectAsState()
+    // The process itself, not its place in time: the phone's and the PC's clocks may differ.
+    val live = remember(st, t) {
+        st?.live?.firstOrNull { l -> l.pid !in t.oldPids && if (t.sessionId != null) l.sessionId == t.sessionId else t.cwd == null || projectKey(l.cwd) == projectKey(t.cwd) }
     }
+    val session = live?.let { l -> st?.sessions?.firstOrNull { it.id == l.sessionId } }
+    val link = linkOf(session, live)
+    // A link from before counts once Claude Code has had a moment to reconnect to it.
+    val url = link?.takeIf { live?.remote == true || it != t.oldLink || settled }
+    val off = live != null && url == null && (live.remote == false || link == null) && settled
     LaunchedEffect(t) { delay(60_000); timedOut = true }
-    LaunchedEffect(t) { while (true) { delay(4000); runCatching { Repo.refresh() } } }
-    LaunchedEffect(found) {
-        val url = found?.remoteUrl ?: return@LaunchedEffect
-        if (Repo.prefs.openInClaudeAfterLaunch) { openRemote(ctx, url); ui.tracking = null }
+    LaunchedEffect(t, live?.pid) { if (live != null) { delay(if (t.already) 0 else 8_000); settled = true } }
+    LaunchedEffect(t) { while (true) { delay(3000); runCatching { Repo.refresh() } } }
+    LaunchedEffect(url) {
+        if (url != null && !t.already && Repo.prefs.openInClaudeAfterLaunch) { openRemote(ctx, url); ui.tracking = null }
     }
     AlertDialog(
         onDismissRequest = { ui.tracking = null },
-        title = { Text(if (found != null) "Ready in the Claude app" else "Starting on your PC…") },
+        title = { Text(when { t.already -> "Already open on your PC"; url != null -> "Ready in the Claude app"; live != null -> "Open on your PC"; else -> "Starting on your PC…" }) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(t.title, fontWeight = FontWeight.Medium)
                 when {
-                    found != null -> Text("Remote Control is connected. Open it to chat with the session from this phone.")
-                    timedOut -> Text("It's running on the PC. Its Remote Control link hasn't shown up yet (a new session gets one once it has its first message). Open the Claude app and look for it in the Code tab.")
+                    url != null && t.already -> Text("No second terminal was opened. Chat with it in the Claude app. If that says the session has stopped, use Reconnect.")
+                    url != null -> Text("Open it to chat with the session from this phone.")
+                    off && t.sessionId != null -> Text("Remote Control isn't on in that terminal. Reconnect closes the terminal and opens the session again with it on.")
+                    timedOut && live == null -> Text("It hasn't started yet. Claude Code may be asking something in the terminal on the PC, such as whether to trust the folder.")
+                    timedOut || off -> Text("It's running on the PC. Its Remote Control link hasn't shown up yet (a new session gets one once it has its first message). Open the Claude app and look for it in the Code tab.")
                     else -> Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Spacer(Modifier.width(10.dp))
                         Text("Waiting for Remote Control to connect…")
@@ -259,10 +271,26 @@ fun TrackingDialog(t: Tracking) {
             }
         },
         confirmButton = {
-            val url = found?.remoteUrl
             if (url != null) Button(onClick = { openRemote(ctx, url); ui.tracking = null }) { Text("Open in Claude") }
             else TextButton(onClick = { openClaudeApp(ctx); ui.tracking = null }) { Text("Open Claude app") }
         },
-        dismissButton = { TextButton(onClick = { ui.tracking = null }) { Text("Close") } },
+        dismissButton = {
+            if (session != null && t.sessionId != null && (t.already || off) && "restart" in features) TextButton(onClick = { ui.tracking = null; ui.reconnect = session }) { Text("Reconnect") }
+            TextButton(onClick = { ui.tracking = null }) { Text("Close") }
+        },
+    )
+}
+
+// Closing a terminal cuts off what Claude is doing in it, so ask first.
+@Composable
+fun ReconnectDialog(s: Session) {
+    val ui = LocalUi.current
+    val busy = ui.liveOf(s.id)?.status == "busy"
+    AlertDialog(
+        onDismissRequest = { ui.reconnect = null },
+        title = { Text("Reconnect this session?") },
+        text = { Text((if (busy) "Claude is working in it right now, and that will be cut off. " else "") + "Its terminal on the PC closes and it opens again, once, with Remote Control on. The conversation is kept.") },
+        confirmButton = { TextButton(onClick = { ui.reconnect = null; ui.restart(s) }, enabled = !ui.busy) { Text("Reconnect") } },
+        dismissButton = { TextButton(onClick = { ui.reconnect = null }) { Text("Cancel") } },
     )
 }

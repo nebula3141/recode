@@ -12,6 +12,7 @@ import io.github.nebula3141.recode.Ask
 import io.github.nebula3141.recode.ImageData
 import io.github.nebula3141.recode.JsonCfg
 import io.github.nebula3141.recode.LaunchOpts
+import io.github.nebula3141.recode.LaunchResult
 import io.github.nebula3141.recode.Live
 import io.github.nebula3141.recode.Recovery
 import io.github.nebula3141.recode.Repo
@@ -49,9 +50,11 @@ val TABS = listOf(Route.Home, Route.Sessions, Route.Tasks, Route.Projects, Route
 // A task being written: for an existing session, or a new one in a folder.
 data class TaskDraft(val sessionId: String? = null, val cwd: String? = null, val text: String = "", val title: String? = null)
 
-// A launch with Remote Control that we wait on, to hand the session to the Claude app once
-// ReCode on the PC sees its claude.ai link in the transcript.
-data class Tracking(val cwd: String?, val at: Long, val known: Set<String>, val title: String)
+// A launch with Remote Control that we wait on, to hand the session to the Claude app once it
+// runs and has its claude.ai link. sessionId is null for a new session or a fork: then it's
+// the process that wasn't there before (oldPids). oldLink is the link it had before; Claude
+// Code usually reconnects to the same one, so it being old doesn't mean it's dead.
+data class Tracking(val sessionId: String?, val cwd: String?, val oldPids: Set<Int>, val oldLink: String?, val title: String, val already: Boolean)
 
 val ELEVATED = setOf("bypassPermissions", "dontAsk", "auto")
 
@@ -61,6 +64,7 @@ class Ui(private val ctx: Context, private val scope: CoroutineScope) {
     val route get() = stack.last()
     var launchInit by mutableStateOf<LaunchOpts?>(null)
     var tracking by mutableStateOf<Tracking?>(null)
+    var reconnect by mutableStateOf<Session?>(null)
     var busy by mutableStateOf(false)
     var task by mutableStateOf<TaskDraft?>(null)
 
@@ -84,7 +88,7 @@ class Ui(private val ctx: Context, private val scope: CoroutineScope) {
     }
 
     // Show nothing of the previous PC after switching.
-    fun reset() { tab(Route.Home); launchInit = null; tracking = null; task = null; drafts.clear(); pictures.clear() }
+    fun reset() { tab(Route.Home); launchInit = null; tracking = null; reconnect = null; task = null; drafts.clear(); pictures.clear() }
 
     // A message Claude answers in the background on the PC, in this session or a new one.
     fun send(r: RunRequest, key: String?, onSent: (Run) -> Unit = {}) {
@@ -123,24 +127,38 @@ class Ui(private val ctx: Context, private val scope: CoroutineScope) {
 
     fun resume(s: Session, fork: Boolean = false) = launch(defaults().copy(mode = if (fork) "fork" else "resume", sessionId = s.id, cwd = s.cwd, title = s.title))
 
+    // Closes the terminal(s) it is open in and opens it once, with Remote Control on.
+    fun restart(s: Session) = launch(defaults().copy(mode = "resume", sessionId = s.id, cwd = s.cwd, title = s.title, restart = true))
+
+    // The same launch tried again after an error (say, no answer in time) keeps its id, so it
+    // can't open a second terminal if the first try did reach the PC.
+    private var failed: Triple<LaunchOpts, String, Long>? = null
+
     fun launch(o: LaunchOpts) {
         if (busy) return
         busy = true
         scope.launch {
+            val now = android.os.SystemClock.elapsedRealtime()
+            val rid = failed?.takeIf { it.first == o && now - it.third < 5 * 60_000 }?.second ?: java.util.UUID.randomUUID().toString()
             try {
-                val known = state?.sessions?.mapNotNull { it.remoteUrl }?.toSet() ?: emptySet()
-                Repo.call { post("/api/launch", JsonCfg.encodeToJsonElement(LaunchOpts.serializer(), o)) }
+                val pids = state?.live?.flatMap { it.extra + it.pid }?.toSet() ?: emptySet()
+                val r = Repo.call { post("/api/launch", JsonCfg.encodeToJsonElement(LaunchOpts.serializer(), o), LaunchResult.serializer(), rid) }
+                failed = null
                 launchInit = null
-                if (o.remoteControl == true && o.target != "desktop") tracking = Tracking(o.cwd, System.currentTimeMillis(), known, o.title ?: o.name ?: baseName(o.cwd))
+                val id = r.sessionId ?: o.sessionId?.takeIf { o.mode == "resume" }
+                if (o.remoteControl == true && o.target != "desktop") tracking = Tracking(id, o.cwd, if (r.already != null) emptySet() else pids, id?.let { session(it)?.remoteUrl }, o.title ?: o.name ?: baseName(o.cwd), r.already == "running")
+                else if (r.already != null) toast(ctx, "It's already open on the PC")
                 else toast(ctx, if (o.target == "desktop") "Opened in the Claude desktop app on the PC" else "Started in a terminal on the PC")
                 runCatching { Repo.refresh() }
             } catch (e: Exception) {
+                failed = Triple(o, rid, now)
                 toast(ctx, e.message ?: "Couldn't start the session")
             } finally { busy = false }
         }
     }
 
     fun stop(pid: Int) = run("Process stopped") { Repo.call { post("/api/stop", buildJsonObject { put("pid", pid) }) }; Repo.refresh() }
+    fun closeExtra(l: Live) = run("Closed the older copies") { l.extra.forEach { pid -> Repo.call { post("/api/stop", buildJsonObject { put("pid", pid) }) } }; Repo.refresh() }
     fun showOnPc(id: String) = run { val r = Repo.call { post("/api/focus", buildJsonObject { put("sessionId", id) }, JsonObject.serializer()) }
         toast(ctx, if ((r["result"] as? JsonPrimitive)?.content == "none") "That session isn't running on the PC" else "Brought to the front on the PC") }
     fun ack(id: String) = run { Repo.call { post("/api/attention/ack", buildJsonObject { put("sessionId", id) }) } }
