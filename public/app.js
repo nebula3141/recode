@@ -42,7 +42,7 @@ const TERMINALS = [['wt-tab', 'Windows Terminal — new tab'], ['wt-window', 'Wi
 
 // ---------------------------------------------------------------- data
 
-async function loadState() {
+async function loadState(soft) {
   const d = await api('/api/state');
   // Prompt history is fetched lazily; drop it when history.jsonl has grown so it reloads.
   if (S.data && d.meta.historyCount !== S.data.meta.historyCount) S.history = null;
@@ -52,7 +52,7 @@ async function loadState() {
   S.byId = new Map([...(d.earlier || []), ...d.sessions].map((s) => [s.id, s]));
   indexLive();
   applyTheme();
-  render();
+  if (soft) softRender(); else render();
 }
 
 function indexLive() { S.liveById = new Map(S.data.live.map((l) => [l.sessionId, l])); }
@@ -90,7 +90,7 @@ function baseSessions({ includeHidden = false } = {}) {
 function filteredSessions() {
   const f = S.f; const now = Date.now();
   let list = baseSessions({ includeHidden: f.showHidden });
-  if (f.status === 'live') list = list.filter((s) => liveOf(s.id));
+  if (f.status === 'live') list = list.filter((s) => isRunning(s.id));
   else if (f.status === 'resumable') list = list.filter((s) => !s.archived);
   else if (f.status === 'archived') list = list.filter((s) => s.archived);
   if (f.time !== 'any') {
@@ -155,8 +155,29 @@ window.addEventListener('hashchange', () => {
   render(prev.view !== S.route.view);
 });
 
+// Updates that arrive by themselves wait while text is being selected or a drop-down is open,
+// because drawing the page again would undo that.
+let softTimer = null;
+function inUse() {
+  const view = document.getElementById('view'); const sel = window.getSelection(); const a = document.activeElement;
+  if (sel && !sel.isCollapsed && view.contains(sel.anchorNode)) return true;
+  if (!a || a.tagName !== 'SELECT' || !view.contains(a)) return false;
+  try { return a.matches(':open'); } catch { return false; }
+}
+function softRender() {
+  clearTimeout(softTimer); softTimer = null;
+  if (inUse()) softTimer = setTimeout(softRender, 500); else render();
+}
+let composing = false; // an input method (e.g. for Hindi or Japanese) is building a word
+document.addEventListener('compositionstart', () => { composing = true; });
+document.addEventListener('compositionend', () => { composing = false; });
+
+// Finds a focused button or row again after a render: same kind of element, same data.
+const focusSig = (el) => el.tagName + JSON.stringify({ ...el.dataset, dirty: undefined, tip: undefined });
+
 function render(resetScroll) {
   if (!S.data) return;
+  if (composing) { clearTimeout(softTimer); softTimer = setTimeout(softRender, 500); return; }
   renderNav();
   renderTop();
   const view = document.getElementById('view');
@@ -164,6 +185,9 @@ function render(resetScroll) {
   const active = document.activeElement;
   const focusId = active && view.contains(active) && active.id ? active.id : null;
   const sel = focusId && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null;
+  const typed = focusId && active.dataset.dirty === '1';
+  const sig = active && view.contains(active) && !focusId ? focusSig(active) : null;
+  const nth = sig ? [...view.querySelectorAll(active.tagName)].filter((x) => focusSig(x) === sig).indexOf(active) : 0;
   const focusVal = focusId && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') && active.type !== 'checkbox' ? active.value : null;
   const scrolls = {};
   view.querySelectorAll('[data-scroll]').forEach((el) => { scrolls[el.dataset.scroll] = el.scrollTop; });
@@ -171,7 +195,8 @@ function render(resetScroll) {
   const viewScroll = view.scrollTop;
 
   const fn = { home: viewHome, sessions: viewSessions, live: viewLive, tasks: viewTasks, timeline: viewTimeline, projects: viewProjects, prompts: viewPrompts, insights: viewInsights, settings: viewSettings }[S.route.view];
-  view.innerHTML = fn();
+  rendering = true;
+  try { view.innerHTML = fn(); } finally { rendering = false; }
 
   view.querySelectorAll('details[data-k]').forEach((d) => { if (openDetails.has(d.dataset.k)) d.open = true; });
   if (!resetScroll) {
@@ -184,10 +209,24 @@ function render(resetScroll) {
   S.resetDetailScroll = false;
   if (focusId) {
     const el = document.getElementById(focusId);
-    if (el) { if (focusVal != null) el.value = focusVal; el.focus(); if (sel && el.setSelectionRange) try { el.setSelectionRange(sel[0], sel[1]); } catch { /* not a text input */ } }
+    if (el) { if (focusVal != null) { el.value = focusVal; if (typed) el.dataset.dirty = '1'; } el.focus({ preventScroll: true }); if (sel && el.setSelectionRange) try { el.setSelectionRange(sel[0], sel[1]); } catch { /* not a text input */ } }
+  }
+  if (sig && document.activeElement === document.body) {
+    const el = [...view.querySelectorAll(sig.slice(0, sig.indexOf('{')))].filter((x) => focusSig(x) === sig)[nth];
+    if (el) el.focus({ preventScroll: true });
   }
   afterRender();
 }
+
+// Text typed into a field that was drawn again meanwhile fires no "change" event when the field
+// is left, so it would never be saved. Send that event ourselves.
+let rendering = false;
+document.addEventListener('input', (e) => { if (e.target.dataset && (e.target.dataset.setting || e.target.dataset.note)) e.target.dataset.dirty = '1'; });
+document.addEventListener('change', (e) => { if (e.target.dataset) delete e.target.dataset.dirty; }, true);
+document.addEventListener('focusout', (e) => {
+  const el = e.target;
+  if (!rendering && el.dataset && el.dataset.dirty === '1') setTimeout(() => { if (el.dataset.dirty === '1') el.dispatchEvent(new Event('change', { bubbles: true })); }, 0);
+});
 
 function afterRender() {
   // Scroll the conversation to the end the first time it is shown for a session.
@@ -225,7 +264,9 @@ function renderNav() {
 function renderTop() {
   const live = S.data.live;
   const jobs = (S.data.jobs || []).filter((j) => !j.endedAt);
-  const by = (st) => live.filter((l) => l.status === st).length + jobs.filter((j) => (asksOf(j.sessionId).length ? 'waiting' : 'busy') === st).length;
+  // A session counts once: as needing you if anything in it does.
+  const need = new Set([...live.filter((l) => l.status === 'waiting').map((l) => l.sessionId), ...(S.data.approvals || []).map((a) => a.sessionId)]);
+  const by = (st) => (st === 'waiting' ? need.size : live.filter((l) => l.status === st && !need.has(l.sessionId)).length + (st === 'busy' ? jobs.filter((j) => !need.has(j.sessionId)).length : 0));
   const parts = [];
   const up = S.data.meta.update;
   if (up && up.available) parts.push(`<button class="pill update" data-act="update-open" style="border:0;cursor:pointer" data-tip="A new ReCode release is available">${icon('down', 'xs')}Update to ${esc(up.latest.version)}</button>`);
@@ -243,12 +284,13 @@ function sessionRow(s, { sel = false, snippet = null, showDate = false } = {}) {
   const preview = snippet || s.lastPrompt || s.firstPrompt || '';
   const resumeBtn = s.archived ? '' : l
     ? `<button class="btn sm go primary" data-act="focus-term" data-sid="${s.id}" data-tip="Bring its terminal tab to the front (Enter)">${icon('terminal', 'sm')}Go to</button>`
+    : jobOf(s.id) ? `<button class="btn sm go primary" data-act="open-convo" data-sid="${s.id}">Open</button>`
     : `<button class="btn sm go primary" data-act="resume" data-sid="${s.id}">${icon('play', 'xs')}Resume</button>`;
   return `
   <div class="s-row ${sel ? 'sel' : ''} ${s.hidden || hiddenByPattern(s) ? 'hidden-s' : ''}" data-sid="${s.id}" tabindex="0" role="button" aria-label="${attr(s.title)}">
     <span class="dot ${st}" data-tip="${attr(STATUS_LABEL[st])}"></span>
     <div class="t"><span class="ellipsis">${esc(s.title)}</span>${s.pinned ? icon('pin') : ''}</div>
-    <div class="r">${l ? statusPill(s) : ''}<span class="tnum" data-tip="${attr(fmtDateTime(s.lastTs))}">${showDate ? fmtDateTime(s.lastTs) : ago(s.lastTs)}</span>${resumeBtn}</div>
+    <div class="r">${l || jobOf(s.id) ? statusPill(s) : ''}<span class="tnum" data-tip="${attr(fmtDateTime(s.lastTs))}">${showDate ? fmtDateTime(s.lastTs) : ago(s.lastTs)}</span>${resumeBtn}</div>
     <div class="sub">
       <span class="chip" data-tip="${attr(s.cwd || '')}">${icon('folder')}${esc(baseName(s.cwd) || '?')}</span>
       ${s.gitBranch ? `<span class="chip">${icon('branch')}${esc(s.gitBranch)}</span>` : ''}
@@ -311,8 +353,8 @@ function viewHome() {
   const d = S.data; const now = Date.now();
   const all = baseSessions();
   const resumable = all.filter((s) => !s.archived);
-  const hero = resumable.find((s) => !liveOf(s.id));
-  const recent = resumable.filter((s) => s !== hero && !liveOf(s.id)).slice(0, 8);
+  const hero = resumable.find((s) => !isRunning(s.id));
+  const recent = resumable.filter((s) => s !== hero && !isRunning(s.id)).slice(0, 8);
   const calm = d.live.filter((l) => l.status !== 'waiting');
   const today0 = dayStart(now);
   const todays = all.filter((s) => (s.lastTs || 0) >= today0);
@@ -331,7 +373,7 @@ function viewHome() {
         ${needsYou()}
         ${recoveryBanner()}
         ${workingNow()}
-        ${hero ? heroCard(hero) : emptyBox('No sessions yet', '<div>Start one with <b style="display:inline">New session</b>.</div>')}
+        ${hero ? heroCard(hero) : resumable.length ? '' : S.data.sessions.some((x) => !x.archived) ? emptyBox('Nothing to resume here', '<div>Your other sessions are running, hidden, or in folders you hide in Settings.</div>') : emptyBox('No sessions yet', '<div>Start one with <b style="display:inline">New session</b>.</div>')}
         ${calm.length ? `<section><h2 class="sec">Running now <span class="muted">${calm.length}</span><button class="link" data-act="nav" data-view="live">View all →</button></h2><div class="live-grid">${calm.slice(0, 4).map(liveCard).join('')}</div></section>` : ''}
         <section>
           <h2 class="sec">Recent sessions<button class="link" data-act="nav" data-view="sessions">All sessions →</button></h2>
@@ -378,15 +420,15 @@ async function dismissRecovery(items) {
 
 async function resumeRecovered(items) {
   // Stagger launches so terminals don't fight over focus and Claude Code starts cleanly.
-  let n = 0;
+  let n = 0; const done = []; // the ones that failed stay on the list
   for (const r of items) {
     const sess = S.byId.get(r.sessionId);
-    if (!sess || sess.archived) continue;
+    if (!sess || sess.archived) { done.push(r); continue; }
     if (n) await new Promise((res) => setTimeout(res, 700));
     const ok = await doLaunch({ ...defaultsFromSettings(), mode: 'resume', sessionId: sess.id, cwd: sess.cwd, title: sess.title });
-    if (ok !== false) n++;
+    if (ok) { n++; done.push(r); }
   }
-  await dismissRecovery(items);
+  if (done.length) await dismissRecovery(done);
   if (n > 1) toast(`Resumed ${n} sessions`);
 }
 
@@ -434,6 +476,7 @@ function updateDialog() {
     if (!first) box.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', m.close));
     const go = box.querySelector('#up-go');
     if (go) go.addEventListener('click', async () => {
+      if ((S.data.jobs || []).some((j) => !j.endedAt) && u.kind !== 'portable' && u.kind !== 'dev' && (await confirmDialog({ title: 'Update now?', body: 'Claude is still working on a background reply or task. Updating restarts ReCode and stops it.', ok: 'Update anyway' })) !== 'ok') return;
       go.disabled = true;
       try {
         const r = await api('/api/update/install', { body: {} });
@@ -557,7 +600,7 @@ function heroCard(s) {
 }
 
 function railStart() {
-  const projs = S.data.projects.filter((p) => p.exists && p.sessions && !hiddenByPattern({ cwd: p.path })).slice(0, 6);
+  const projs = S.data.projects.filter((p) => p.exists && (p.sessions || p.created) && !hiddenByPattern({ cwd: p.path })).slice(0, 6);
   return `<div class="card">
     <h2 class="sec">Start</h2>
     <button class="btn primary" style="width:100%;justify-content:center;margin-bottom:10px" data-act="new-session">${icon('plus')}New session…</button>
@@ -604,7 +647,7 @@ function viewSessions() {
   const list = filteredSessions();
   const f = S.f;
   const all = baseSessions({ includeHidden: f.showHidden });
-  const cnt = { all: all.length, live: all.filter((s) => liveOf(s.id)).length, resumable: all.filter((s) => !s.archived).length, archived: all.filter((s) => s.archived).length };
+  const cnt = { all: all.length, live: all.filter((s) => isRunning(s.id)).length, resumable: all.filter((s) => !s.archived).length, archived: all.filter((s) => s.archived).length };
   const projects = S.data.projects.filter((p) => p.sessions).sort((a, b) => a.name.localeCompare(b.name));
   const sel = S.route.arg;
   const hits = S.searchHits;
@@ -656,7 +699,7 @@ function detailHtml(id) {
        <button class="btn icon ${s.pinned ? 'on' : ''}" data-act="pin" data-sid="${id}" data-tip="${s.pinned ? 'Unpin' : 'Pin'}">${icon('pin')}</button>
        <button class="btn icon" data-act="more" data-sid="${id}" aria-label="More actions">${icon('more')}</button>`
     : `<div class="split">
-         ${l ? `<button class="btn primary" data-act="focus-term" data-sid="${id}" data-tip="It's running: bring its terminal tab to the front">${icon('terminal', 'sm')}Go to terminal</button>` : `<button class="btn primary" data-act="resume" data-sid="${id}">${icon('play', 'sm')}Resume</button>`}
+         ${l ? `<button class="btn primary" data-act="focus-term" data-sid="${id}" data-tip="It's running: bring its terminal tab to the front">${icon('terminal', 'sm')}Go to terminal</button>` : jobOf(id) ? `<button class="btn primary" data-act="open-convo" data-sid="${id}" data-tip="Claude is working in this session in the background">See progress</button>` : `<button class="btn primary" data-act="resume" data-sid="${id}">${icon('play', 'sm')}Resume</button>`}
          <button class="btn primary" data-act="resume-menu" data-sid="${id}" aria-label="Resume options">${icon('down', 'sm')}</button>
        </div>
        <button class="btn" data-act="fork" data-sid="${id}" data-tip="New session ID, same conversation so far">${icon('fork')}Fork</button>
@@ -809,7 +852,7 @@ function detailPrompts(s, d) {
 function viewLive() {
   const live = S.data.live;
   const now = Date.now();
-  const ended = baseSessions().filter((s) => !s.archived && !liveOf(s.id) && now - (s.lastTs || 0) < DAY).slice(0, 12);
+  const ended = baseSessions().filter((s) => !s.archived && !isRunning(s.id) && now - (s.lastTs || 0) < DAY).slice(0, 12);
   return `<div class="page">
     <div class="page-h"><div><h1>Running now</h1><p>Claude Code processes running on this PC, refreshed every few seconds. <b>Go to terminal</b> jumps to its tab; Fork starts a copy with a new session ID.</p></div></div>
     ${recoveryBanner({ list: true })}
@@ -881,7 +924,7 @@ function firstIn(s, from) { const seg = s.segments.find(([, b]) => b >= from); r
 
 function viewProjects() {
   const P = S.proj;
-  let list = S.data.projects.filter((p) => (P.empty || p.sessions) && (S.f.showHidden || !hiddenByPattern({ cwd: p.path })));
+  let list = S.data.projects.filter((p) => (P.empty || p.sessions || (p.created && p.exists)) && (S.f.showHidden || !hiddenByPattern({ cwd: p.path })));
   if (P.q) { const q = P.q.toLowerCase(); list = list.filter((p) => p.path.toLowerCase().includes(q)); }
   const by = { recent: (a, b) => b.lastTs - a.lastTs, sessions: (a, b) => b.sessions - a.sessions, active: (a, b) => b.activeMs - a.activeMs, name: (a, b) => a.name.localeCompare(b.name) }[P.sort];
   list = list.slice().sort(by);
@@ -924,7 +967,7 @@ async function loadHistory() {
   try {
     const r = await api('/api/history');
     S.history = r.entries.filter((e) => e.ts).sort((a, b) => b.ts - a.ts);
-  } catch (e) { toast(e.message, 'err'); }
+  } catch (e) { S.history = []; toast(e.message, 'err'); } // tried again when the history changes
   S._histLoading = false;
   render();
 }
@@ -1124,6 +1167,9 @@ function phoneCard(st) {
       <label class="check"><input type="checkbox" data-setting="remoteElevated" ${st.remoteElevated ? 'checked' : ''}>Let phones start sessions that skip permission prompts (Auto, Don't ask, Bypass)</label>
       <label class="check"><input type="checkbox" data-setting="remoteApprove" ${st.remoteApprove ? 'checked' : ''}>Phones can approve and reply (answer Claude's requests, send messages, add tasks)</label>
       ${st.remoteApprove ? '<div class="dim" style="font-size:13px">Each approval on a phone needs its fingerprint or screen lock and allows one request. It covers sessions you start from ReCode from now on: they get an extra settings file with a hook that asks ReCode. Your Claude Code settings are not changed.</div>' : ''}
+      <div class="field"><label for="s-projectsDir">Projects folder</label>
+        <div class="row"><input id="s-projectsDir" class="input grow" data-setting="projectsDir" placeholder="Not chosen: phones can't make new projects" value="${attr(st.projectsDir)}"><button class="btn" type="button" data-act="pick-projects-dir">${icon('folder')}Browse…</button></div>
+        <span class="hint">Phones can browse this folder and make new projects in it or its subfolders, and nowhere else. It can only be changed here.</span></div>
       ${st.remoteElevated ? '<div class="err-box">With this on, anyone holding a paired phone can have Claude run commands on this PC without your approval.</div>' : ''}
       ${!st.runInBackground ? '<div class="hint">Phones can only connect while ReCode runs. Turn on "Keep running in the tray" above so closing the window doesn\'t cut them off.</div>' : ''}
       <div>
@@ -1200,7 +1246,7 @@ async function doLaunch(opts) {
     const where = { 'wt-tab': 'a Windows Terminal tab', 'wt-window': 'a new Windows Terminal window', console: 'a PowerShell window', desktop: 'the Claude desktop app', terminal: 'a terminal' }[r.how] || r.how;
     toast(`${o.mode === 'fork' ? 'Forked' : o.mode === 'resume' ? 'Resumed' : o.mode === 'continue' ? 'Continued' : 'Started'} in ${where}`);
     return true;
-  } catch (e) { toast(e.message, 'err'); return false; }
+  } catch (e) { lastLaunch = { key: '', at: 0 }; toast(e.message, 'err'); return false; }
 }
 
 // Brings a running session's terminal tab to the front.
@@ -1219,6 +1265,7 @@ async function resumeSession(id, { fork = false, force = false } = {}) {
   const s = S.byId.get(id);
   if (!s || s.archived) return toast('This session has no transcript to resume', 'err');
   const l = liveOf(id);
+  if (!l && !fork && jobOf(id)) { toast('Claude is working in this session in the background'); S.tab = 'convo'; S.scrolledConvo = null; go('sessions', id); return; }
   if (l && !fork && !force) {
     const v = await confirmDialog({
       title: 'This session is already running',
@@ -1269,7 +1316,7 @@ function launchDialog(init = {}) {
       <span class="sp"></span>
       <button class="btn ghost" data-close>Cancel</button>
       <button class="btn primary" id="l-go">${icon('play', 'sm')}Launch</button>
-    </div>`);
+    </div>`, { guard: true });
   const el = m.el;
   const $ = (id) => el.querySelector('#' + id);
   const read = () => {
@@ -1314,11 +1361,11 @@ function launchDialog(init = {}) {
     const label = await promptDialog({ title: presetId ? 'Update preset' : 'Save as preset', label: 'Preset name', hint: 'Presets appear on Home for one-click launching.', value: init.presetLabel || r.name || baseName(r.cwd), ok: 'Save' });
     if (!label) return;
     delete r.sessionId; delete r.title;
-    await api('/api/presets', { body: { id: presetId || undefined, label, opts: r } });
-    toast('Preset saved'); m.close(); loadState();
+    try { await api('/api/presets', { body: { id: presetId || undefined, label, opts: r } }); toast('Preset saved'); m.close(); await loadState(); } catch (e) { toast(e.message, 'err'); }
   });
   if ($('l-preset-del')) $('l-preset-del').addEventListener('click', async () => {
-    await api(`/api/presets/${presetId}`, { method: 'DELETE' }); toast('Preset deleted'); m.close(); loadState();
+    if ((await confirmDialog({ title: 'Delete this preset?', body: esc(init.presetLabel || ''), ok: 'Delete', danger: true })) !== 'ok') return;
+    try { await api(`/api/presets/${presetId}`, { method: 'DELETE' }); toast('Preset deleted'); m.close(); await loadState(); } catch (e) { toast(e.message, 'err'); }
   });
   const go2 = async () => {
     const r = read();
@@ -1389,7 +1436,7 @@ async function setMeta(id, patch) {
   } catch (e) { toast(e.message, 'err'); }
 }
 
-async function refresh() { await loadState(); toast('Sessions refreshed'); }
+async function refresh() { try { await loadState(); toast('Sessions refreshed'); } catch (e) { toast(e.message, 'err'); } }
 async function rebuild() { toast('Rebuilding index…'); try { await api('/api/rebuild', { body: {} }); S.details = {}; S.transcripts = {}; await loadState(); toast('Index rebuilt'); } catch (e) { toast(e.message, 'err'); } }
 async function osOpen(kind, p) { try { await api('/api/open', { body: { kind, path: p } }); } catch (e) { toast(e.message, 'err'); } }
 
@@ -1407,10 +1454,10 @@ const ACTIONS = {
     const id = el.dataset.sid; const s = S.byId.get(id);
     openMenu(el, [
       ...(liveOf(id) ? [{ label: 'Go to its terminal', icon: 'terminal', run: () => goToSession(id) }, { label: 'Resume a second copy', icon: 'play', run: () => resumeSession(id, { force: true }) }, '-'] : []),
-      { label: 'Resume with options…', icon: 'sliders', run: () => launchDialog({ sessionId: id }) },
+      ...(isRunning(id) ? [] : [{ label: 'Resume with options…', icon: 'sliders', run: () => launchDialog({ sessionId: id }) }]),
       { label: 'Fork with options…', icon: 'fork', run: () => launchDialog({ sessionId: id, mode: 'fork' }) },
-      { label: 'Resume in a new window', icon: 'terminal', run: () => doLaunch({ ...defaultsFromSettings(), mode: 'resume', sessionId: id, cwd: s.cwd, title: s.title, terminal: 'wt-window' }) },
-      { label: 'Open in Claude desktop app', icon: 'desktop', run: () => doLaunch({ mode: 'resume', sessionId: id, cwd: s.cwd, terminal: 'desktop' }) },
+      ...(isRunning(id) ? [] : [{ label: 'Resume in a new window', icon: 'terminal', run: () => doLaunch({ ...defaultsFromSettings(), mode: 'resume', sessionId: id, cwd: s.cwd, title: s.title, terminal: 'wt-window' }) },
+        { label: 'Open in Claude desktop app', icon: 'desktop', run: () => doLaunch({ mode: 'resume', sessionId: id, cwd: s.cwd, terminal: 'desktop' }) }]),
       '-',
       { label: 'Copy resume command', icon: 'copy', run: () => ACTIONS['copy-cmd'](el) },
     ]);
@@ -1453,7 +1500,14 @@ const ACTIONS = {
   'close-extra': (el) => closeExtra(Number(el.dataset.pid)),
   tab: (el) => { S.tab = el.dataset.v; S.scrolledConvo = null; render(); },
   'convo-tools': (el) => { S.convo.tools = el.checked; render(); },
-  'convo-all': async (el) => { await ensureTranscript(el.dataset.sid, true); render(); },
+  'convo-all': async (el) => {
+    el.disabled = true;
+    await ensureTranscript(el.dataset.sid, true);
+    // Stay at the same message: earlier ones are added above it.
+    const p = document.querySelector('.pane.detail'); const fromEnd = p ? p.scrollHeight - p.scrollTop : 0;
+    render();
+    const q = document.querySelector('.pane.detail'); if (q) q.scrollTop = q.scrollHeight - fromEnd;
+  },
   'convo-end': () => { const p = document.querySelector('.pane.detail'); if (p) p.scrollTop = p.scrollHeight; },
   'f-status': (el) => { S.f.status = el.dataset.v; render(); },
   'f-pinned': () => { S.f.pinned = !S.f.pinned; render(); },
@@ -1488,6 +1542,7 @@ const ACTIONS = {
   'bubble-reset': () => saveSetting('bubblePos', null),
   'focus-term': (el) => goToSession(el.dataset.sid),
   'remote-pair': () => pairDialog(),
+  'pick-projects-dir': async () => { try { const r = await api('/api/pick-folder', { body: { initial: settings().projectsDir || '' } }); if (r.path && await saveSetting('projectsDir', r.path)) toast('Saved'); } catch (e) { toast(e.message, 'err'); } },
   'remote-revoke': async (el) => {
     const v = await confirmDialog({ title: `Remove ${el.dataset.name}?`, body: 'That phone loses access right away. To use it again, pair it again.', ok: 'Remove phone', danger: true });
     if (v !== 'ok') return;
@@ -1523,7 +1578,8 @@ async function saveSetting(k, v) {
     S.data.settings = r.settings;
     applyTheme();
     render();
-  } catch (e) { toast(e.message, 'err'); }
+    return true;
+  } catch (e) { toast(e.message, 'err'); render(); return false; }
 }
 
 function applyTheme() {
@@ -1581,9 +1637,12 @@ document.addEventListener('change', (e) => {
   if (el.dataset.setting) {
     const k = el.dataset.setting;
     let v = el.type === 'checkbox' ? el.checked : el.value;
-    if (k === 'gapMinutes' || k === 'remotePort') v = Number(v);
+    if (k === 'gapMinutes' || k === 'remotePort') {
+      v = Number(v);
+      if (!Number.isInteger(v) || v < Number(el.min) || v > Number(el.max)) { toast(`Enter a whole number from ${el.min} to ${el.max}`, 'err'); el.value = settings()[k]; return; }
+    }
     if (k === 'hidePatterns') v = v.split('\n').map((x) => x.trim()).filter(Boolean);
-    saveSetting(k, v).then(() => { toast('Saved'); if (k.startsWith('remote')) setTimeout(loadRemote, 400); });
+    saveSetting(k, v).then((ok) => { if (!ok) { if (k === 'projectsDir') el.value = settings()[k]; return; } toast('Saved'); if (k.startsWith('remote')) setTimeout(loadRemote, 400); });
     return;
   }
   if (el.id === 'f-time') { S.f.time = el.value; render(); }
@@ -1627,9 +1686,17 @@ document.addEventListener('keydown', (e) => {
     if (v) setMeta(id, { tags: [...(s.tags || []), v] });
     return;
   }
-  if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'p')) { e.preventDefault(); if (!modalStack.length) openPalette(); return; }
+  if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'p')) { e.preventDefault(); if (!modalStack.length && S.data) openPalette(); return; }
   if (e.key === 'Escape') { if (openMenuEl) { closeMenu(); return; } if (closeTopModal()) return; if (typing) { e.target.blur(); return; } if (S.route.view === 'sessions' && S.route.arg) go('sessions'); return; }
   if (typing || modalStack.length || e.ctrlKey || e.metaKey || e.altKey) return;
+  // Enter and Space press the focused button or row. (Enter on the session that is already
+  // selected resumes it, below.)
+  if (e.key === 'Enter' || e.key === ' ') {
+    if (e.target.closest('button, a, summary')) return;
+    const b = e.target.closest('[role=button]');
+    if (b && !(b.dataset.sid && b.dataset.sid === S.route.arg)) { e.preventDefault(); b.click(); return; }
+  }
+  if (!S.data) return;
   if (e.key === 'n') { e.preventDefault(); launchDialog(); return; }
   if (e.key === '/') {
     const s = document.getElementById('f-q') || document.getElementById('h-q') || document.getElementById('p-q');
@@ -1656,7 +1723,7 @@ function selectAndReveal(id) {
 
 // ---------------------------------------------------------------- live updates
 
-let reloadTimer = null;
+let reloadTimer = null; let sizeTimer = null;
 function connectEvents() {
   // The main process pushes an update whenever transcripts change or a live session's status changes.
   window.launcher.onUpdate((d) => {
@@ -1667,23 +1734,29 @@ function connectEvents() {
     if (d.job) { if (S.data) onJob(d.job); return; }
     if (S.data && d.attention) S.data.attention = d.attention;
     if (S.data && d.approvals) S.data.approvals = d.approvals;
+    if (S.data && d.jobs) {
+      // Only running ones are listed, without their text. If we missed one start or end, reload.
+      const now = new Set(d.jobs.map((j) => j.id)); const known = new Set((S.data.jobs || []).map((j) => j.id));
+      if (d.jobs.some((j) => !known.has(j.id)) || (S.data.jobs || []).some((j) => !j.endedAt && !now.has(j.id) && Date.now() - j.startedAt > 5000)) d = { ...d, rev: null };
+    }
     if (S.data && d.queue && d.queue.rev !== S.queueRev) { S.queueRev = d.queue.rev; api('/api/queue').then((q) => { S.data.queue = q; render(); }).catch(() => {}); }
     if (d.rev !== S.rev) {
       clearTimeout(reloadTimer);
-      reloadTimer = setTimeout(() => loadState().catch(() => {}), 300);
+      reloadTimer = setTimeout(() => loadState(true).catch(() => {}), 300);
     } else if (S.data) {
-      S.data.live = d.live; indexLive(); render();
+      S.data.live = d.live; indexLive(); softRender();
     }
   });
 }
 
-window.addEventListener('resize', () => { if (S.route.view === 'insights') { clearTimeout(reloadTimer); reloadTimer = setTimeout(() => render(), 150); } });
+window.addEventListener('resize', () => { if (S.route.view === 'insights') { clearTimeout(sizeTimer); sizeTimer = setTimeout(() => render(), 150); } });
 
 // ---------------------------------------------------------------- boot
 
 S.route = parseRoute();
 // Screenshot mode renders in a hidden window where CSS animations never advance.
 if (/[?&]shot=1/.test(location.search)) document.documentElement.classList.add('no-motion');
-loadState().then(connectEvents).catch((e) => {
-  document.getElementById('view').innerHTML = `<div class="page">${emptyBox("Couldn't load sessions", `<div>${esc(e.message)}</div>`)}</div>`;
+connectEvents(); // first, so that a later update can still fill the page if this load fails
+loadState().catch((e) => {
+  document.getElementById('view').innerHTML = `<div class="page">${emptyBox("Couldn't load sessions", `<div>${esc(e.message)}</div><button class="btn" style="margin-top:12px" data-act="refresh">Try again</button>`)}</div>`;
 });

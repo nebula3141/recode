@@ -77,3 +77,10 @@ test('a request sent twice over a shaky connection is done once', async () => {
   assert.strictEqual(a.body.data.b.restart, true); assert.ok(!('copy' in a.body.data.b)); // a second copy can't be asked for from a phone
   await call('POST', '/api/launch', body, { 'x-recode-request': 'another-request' }); assert.strictEqual(n(), before + 2);
 });
+
+test('a removed phone that keeps calling does not lock out a new one', async () => {
+  const old = token; R.revoke(old.split('.')[0]);
+  for (let i = 0; i < 30; i++) assert.strictEqual((await call('GET', '/api/state')).status, 401);
+  token = null; const code = new URL(R.startPairing().link).searchParams.get('c');
+  const r = await call('POST', '/remote/v1/pair', { code, name: 'New' }); assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+});

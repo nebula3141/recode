@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -53,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.nebula3141.recode.Conn
 import io.github.nebula3141.recode.HistoryEntry
 import io.github.nebula3141.recode.History
 import io.github.nebula3141.recode.Live
@@ -146,16 +149,20 @@ fun SessionsScreen() {
     var projMenu by remember { mutableStateOf(false) }
 
     // Full-text search runs on the PC (titles, prompts, edited files, notes), like Ctrl K there.
-    LaunchedEffect(q) {
+    val conn by Repo.conn.collectAsState()
+    var problem by remember { mutableStateOf<String?>(null) }
+    val runs by Repo.runs.collectAsState()
+    LaunchedEffect(q, conn is Conn.Online) {
+        problem = null
         if (q.isBlank()) { hits = null; return@LaunchedEffect }
         delay(250)
-        hits = runCatching { Repo.call { get("/api/search?q=" + java.net.URLEncoder.encode(q, "UTF-8"), SearchResults.serializer()) }.results.associate { it.id to it.snippet } }.getOrNull() ?: emptyMap()
+        attempt { Repo.call { get("/api/search?q=" + java.net.URLEncoder.encode(q, "UTF-8"), SearchResults.serializer()) }.results.associate { it.id to it.snippet } }.onSuccess { hits = it }.onFailure { hits = emptyMap(); problem = it.message ?: "The PC didn't answer" }
     }
 
-    val list = remember(s, status, time, project, pinned, hits) {
+    val list = remember(s, runs, status, time, project, pinned, hits) {
         val now = System.currentTimeMillis()
         val from = when (time) { "today" -> now - (now - java.util.Calendar.getInstance().apply { set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0) }.timeInMillis); "week" -> now - 7 * DAY; "month" -> now - 30 * DAY; else -> 0L }
-        val liveIds = s.live.map { it.sessionId }.toSet()
+        val liveIds = s.live.map { it.sessionId }.toSet() + runs.filter { it.status == "running" }.map { it.sessionId }
         val base = if (hits != null) (s.sessions + s.earlier).filter { hits!!.containsKey(it.id) }.distinctBy { it.id } else visibleSessions(s)
         base.filter { x ->
             (when (status) { "running" -> x.id in liveIds; "resumable" -> !x.archived && x.id !in liveIds; "archived" -> x.archived; else -> true }) &&
@@ -191,11 +198,12 @@ fun SessionsScreen() {
                 }
             }
         }
-        if (list.isEmpty()) item { Empty(if (q.isNotBlank()) "No matches" else "No sessions", if (q.isNotBlank()) "Try other words." else "Try other filters.") }
-        var lastDay = ""
+        if (list.isEmpty()) item { if (problem != null) Empty("Couldn't search", "Searching happens on the PC. $problem") else Empty(if (q.isNotBlank()) "No matches" else "No sessions", if (q.isNotBlank()) "Try other words." else "Try other filters.") }
+        // Pinned sessions come first, whatever their day, so they get a heading of their own.
+        var lastDay: String? = null
         for (x in list) {
-            val d = x.lastTs?.let { dayKey(it) } ?: ""
-            if (hits == null && d != lastDay) { lastDay = d; item(key = "d$d") { SectionTitle(x.lastTs?.let { dayLabel(it) } ?: "Unknown", Modifier.padding(horizontal = 16.dp)) } }
+            val d = if (x.pinned) "pinned" else x.lastTs?.let { dayKey(it) } ?: ""
+            if (hits == null && d != lastDay) { lastDay = d; item(key = "d$d") { SectionTitle(if (x.pinned) "Pinned" else x.lastTs?.let { dayLabel(it) } ?: "Unknown", Modifier.padding(horizontal = 16.dp)) } }
             item(key = x.id) { SessionRow(x, ui.liveOf(x.id), onClick = { ui.go(Route.SessionR(x.id)) }, snippet = hits?.get(x.id), showDate = hits != null) }
         }
     }
@@ -212,7 +220,7 @@ fun ProjectsScreen() {
     val list = remember(s, q) { s.projects.filter { (it.sessions > 0 || it.exists) && (q.isBlank() || it.name.contains(q, true) || it.path.contains(q, true)) }.sortedByDescending { it.lastTs } }
     Refreshable {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-            item { Header("Projects", "${list.size} folders you've used Claude Code in") }
+            item { Header("Projects", "${list.size} on the PC") { IconButton(onClick = { ui.browse = Browse(action = "Start a session here") { ui.newSession(it) } }) { Icon(Icons.Filled.FolderOpen, "Browse folders") }; FilledTonalButton(onClick = { ui.browse = Browse(create = true, action = "Start a session here") { ui.newSession(it) } }) { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("New project") } } }
             item { OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), singleLine = true, placeholder = { Text("Filter projects") }, leadingIcon = { Icon(Icons.Filled.Search, null) }) }
             items(list, key = { it.key }) { p ->
                 Panel(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
@@ -222,7 +230,7 @@ fun ProjectsScreen() {
                             if (p.live > 0) StatusPill(Status.Busy, "${p.live} running")
                         }
                         Text(p.path, fontSize = 12.sp, color = LocalTones.current.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(listOfNotNull("${p.sessions} sessions", if (p.activeMs > 0) dur(p.activeMs) + " active" else null, if (p.lastTs > 0) "last ${ago(p.lastTs)}" else null, if (p.git) "git" else null, if (!p.exists) "folder missing" else null).joinToString(" · "), fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+                        Text(listOfNotNull(if (p.created && p.sessions == 0) "New, no sessions yet" else "${p.sessions} sessions", if (p.activeMs > 0) dur(p.activeMs) + " active" else null, if (p.lastTs > 0 && p.sessions > 0) "last ${ago(p.lastTs)}" else null, if (p.git) "git" else null, if (!p.exists) "folder missing" else null).joinToString(" · "), fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
                         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { ui.newSession(p.path) }, enabled = p.exists) { Icon(Icons.Filled.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("New session") }
                             val last = p.lastSessionId?.let { ui.session(it) }
@@ -270,8 +278,10 @@ fun PromptsScreen() {
     var q by rememberSaveable { mutableStateOf("") }
     var cmds by rememberSaveable { mutableStateOf(false) }
     var limit by remember { mutableStateOf(200) }
-    LaunchedEffect(st?.meta?.historyCount) {
-        runCatching { Repo.call { get("/api/history", History.serializer()) } }.onSuccess { hist = it.entries.sortedByDescending { e -> e.ts ?: 0 } }.onFailure { err = it.message }
+    val conn by Repo.conn.collectAsState()
+    LaunchedEffect(st?.meta?.historyCount, conn is Conn.Online) {
+        err = null
+        attempt { Repo.call { get("/api/history", History.serializer()) } }.onSuccess { hist = it.entries.sortedByDescending { e -> e.ts ?: 0 } }.onFailure { err = it.message }
     }
     val list = remember(hist, q, cmds) { (hist ?: emptyList()).filter { (cmds || !it.t.startsWith("/")) && (q.isBlank() || it.t.contains(q, true) || (it.p ?: "").contains(q, true)) } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -279,6 +289,7 @@ fun PromptsScreen() {
         item { OutlinedTextField(q, { q = it; limit = 200 }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), singleLine = true, placeholder = { Text("Search prompts") }, leadingIcon = { Icon(Icons.Filled.Search, null) }) }
         item { Row(Modifier.padding(horizontal = 16.dp)) { FilterChip(cmds, { cmds = !cmds }, { Text("Include slash commands") }) } }
         if (hist == null) item { if (err != null) Empty("Couldn't load history", err) else Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { androidx.compose.material3.CircularProgressIndicator() } }
+        else if (list.isEmpty()) item { if (q.isBlank()) Empty("No prompts yet") else Empty("No matches", "Try other words.") }
         items(list.take(limit)) { e ->
             Column(Modifier.fillMaxWidth().clickable(enabled = e.s != null) { e.s?.let { ui.go(Route.SessionR(it)) } }.padding(horizontal = 16.dp, vertical = 10.dp)) {
                 Text(e.t, fontSize = 14.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)

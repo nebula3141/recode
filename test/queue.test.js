@@ -53,3 +53,17 @@ test('a task cut off by closing ReCode is not run again by itself', async () => 
   Q.add({ text: 'a', cwd: dir }); await Q.tick(); Q._reset(); await Q.tick();
   assert.deepStrictEqual(started, ['a']); assert.strictEqual(Q.view().tasks[0].status, 'interrupted');
 });
+
+test('a timed task that came due on time still runs when it had to wait for hours', async () => {
+  const at = Date.now() + 3600e3; open.add('s'); Q.add({ text: 'x', sessionId: 's', when: { kind: 'at', at } });
+  await Q.tick(at + 1000); assert.strictEqual(started.length, 0);
+  open.clear(); await Q.tick(at + 5 * 3600e3); assert.deepStrictEqual(started, ['x']);
+});
+
+test('a session that got busy at the last moment makes the task wait, not fail', async () => {
+  let no = true;
+  Q.configure({ dataDir: dir, isBusy: () => false, isOpen: () => false, start: async (t) => { if (no) throw Object.assign(new Error('in use'), { status: 409 }); started.push(t.text); return { id: 'j1', sessionId: 's' }; } });
+  Q.add({ text: 'x', sessionId: 's' }); await Q.tick();
+  assert.strictEqual(Q.view().tasks[0].status, 'queued'); assert.strictEqual(Q.view().paused, false);
+  no = false; await Q.tick(); assert.deepStrictEqual(started, ['x']);
+});

@@ -42,7 +42,7 @@ fun UsageScreen() {
     var picked by remember(range) { mutableStateOf<Int?>(null) }
     val muted = LocalTones.current.muted
     LaunchedEffect(range, conn is Conn.Online, st?.meta?.rev) {
-        if (conn is Conn.Online && "usage" in features) runCatching { Repo.call { get("/api/usage?days=$range", Usage.serializer()) } }.onSuccess { u = it; err = null }.onFailure { err = it.message }
+        if (conn is Conn.Online && "usage" in features) attempt { Repo.call { get("/api/usage?days=$range", Usage.serializer()) } }.onSuccess { u = it; err = null }.onFailure { err = it.message }
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item { Header("Usage and cost", "Estimated at API prices", back = { ui.back() }) }

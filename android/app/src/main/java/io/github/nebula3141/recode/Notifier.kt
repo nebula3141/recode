@@ -184,6 +184,13 @@ object Notifier {
             .setContentTitle("ReCode $version is out").setContentText("Tap to update").setAutoCancel(true).setContentIntent(openIntent(ctx, screen = "settings")))
     }
 
+    // After an update, which closes ReCode if it was open.
+    fun updated(ctx: Context, version: String) {
+        if (!allowed(ctx)) return
+        notify(ctx, ID_UPDATE, NotificationCompat.Builder(ctx, CH_INFO).setSmallIcon(R.drawable.ic_stat).setColor(0xFFE10600.toInt()).setSilent(true)
+            .setContentTitle("ReCode was updated").setContentText("Now on version $version").setAutoCancel(true).setContentIntent(openIntent(ctx)))
+    }
+
     fun clearAll(ctx: Context) {
         val nm = NotificationManagerCompat.from(ctx)
         for (id in shown.keys) nm.cancel(id.hashCode())

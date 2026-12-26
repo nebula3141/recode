@@ -183,20 +183,40 @@ document.addEventListener('mousedown', (e) => { if (openMenuEl && !openMenuEl.co
 
 // ---------- modals ----------
 const modalStack = [];
-function openModal(html, { onClose, cls = '' } = {}) {
+// guard: ask before throwing away what was typed.
+function openModal(html, { onClose, cls = '', guard = false } = {}) {
   const bd = document.createElement('div');
   bd.className = 'backdrop';
   bd.innerHTML = `<div class="modal ${cls}" role="dialog" aria-modal="true">${html}</div>`;
   document.getElementById('modal-root').appendChild(bd);
   const prevFocus = document.activeElement;
-  const entry = { el: bd, close: () => { bd.remove(); modalStack.splice(modalStack.indexOf(entry), 1); onClose && onClose(); if (prevFocus && prevFocus.focus) prevFocus.focus(); } };
+  let typed = false;
+  bd.addEventListener('input', () => { typed = true; });
+  const entry = {
+    el: bd,
+    close: () => { const i = modalStack.indexOf(entry); if (i < 0) return; bd.remove(); modalStack.splice(i, 1); onClose && onClose(); if (prevFocus && prevFocus.focus) prevFocus.focus(); },
+    // Escape or a click outside
+    leave: async () => {
+      if (guard && typed && (await confirmDialog({ title: 'Discard what you typed?', body: 'Nothing has been started or saved yet.', ok: 'Discard', danger: true })) !== 'ok') return;
+      entry.close();
+    },
+  };
   modalStack.push(entry);
-  bd.addEventListener('mousedown', (e) => { if (e.target === bd) entry.close(); });
+  bd.addEventListener('mousedown', (e) => { if (e.target === bd && !(typed && !cls)) entry.leave(); }); // a stray click must not lose typed text
   bd.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', entry.close));
   setTimeout(() => { const f = bd.querySelector('[autofocus]') || bd.querySelector('input, textarea, select, button.primary'); if (f) f.focus(); }, 0);
   return entry;
 }
-function closeTopModal() { const m = modalStack[modalStack.length - 1]; if (m) { m.close(); return true; } return false; }
+function closeTopModal() { const m = modalStack[modalStack.length - 1]; if (m) { m.leave(); return true; } return false; }
+// Tab stays inside the open dialog.
+document.addEventListener('keydown', (e) => {
+  const m = modalStack[modalStack.length - 1];
+  if (e.key !== 'Tab' || !m || e.defaultPrevented) return;
+  const f = [...m.el.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex="0"]')].filter((x) => !x.disabled && x.offsetParent);
+  if (!f.length) return;
+  const i = f.indexOf(document.activeElement);
+  if (i < 0 || (e.shiftKey ? i === 0 : i === f.length - 1)) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0].focus(); }
+});
 
 function promptDialog({ title, label, hint = '', value = '', ok = 'Save' }) {
   return new Promise((resolve) => {

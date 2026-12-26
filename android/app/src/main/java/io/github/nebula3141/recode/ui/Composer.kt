@@ -165,7 +165,7 @@ fun PictureButton(have: Int, onPicked: (List<ImageData>) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(Images.MAX)) { uris ->
-        scope.launch { val got = uris.take(Images.MAX - have).mapNotNull { Images.load(ctx, it) }; if (got.size < uris.size) toast(ctx, "At most ${Images.MAX} pictures"); onPicked(got) }
+        scope.launch { val some = uris.take(Images.MAX - have); val got = some.mapNotNull { Images.load(ctx, it) }; if (got.size < some.size) toast(ctx, if (some.size == 1) "Couldn't read that picture" else "Some pictures couldn't be read") else if (some.size < uris.size) toast(ctx, "At most ${Images.MAX} pictures"); onPicked(got) }
     }
     IconButton(onClick = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, enabled = have < Images.MAX) { Icon(Icons.Filled.AddPhotoAlternate, "Add a picture", tint = LocalTones.current.muted) }
 }

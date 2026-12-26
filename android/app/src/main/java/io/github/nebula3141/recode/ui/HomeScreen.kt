@@ -63,6 +63,7 @@ import io.github.nebula3141.recode.LaunchOpts
 import io.github.nebula3141.recode.linkOf
 import io.github.nebula3141.recode.Pairing
 import io.github.nebula3141.recode.Repo
+import io.github.nebula3141.recode.Updater
 import io.github.nebula3141.recode.Run
 import io.github.nebula3141.recode.Session
 import io.github.nebula3141.recode.State
@@ -71,9 +72,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun Refreshable(content: @Composable () -> Unit) {
     val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
     var refreshing by remember { mutableStateOf(false) }
     @OptIn(ExperimentalMaterial3Api::class)
-    PullToRefreshBox(isRefreshing = refreshing, onRefresh = { refreshing = true; scope.launch { runCatching { Repo.refresh() }; refreshing = false } }, modifier = Modifier.fillMaxSize()) { content() }
+    PullToRefreshBox(isRefreshing = refreshing, onRefresh = { refreshing = true; scope.launch { if (Repo.conn.value !is Conn.Online) { Repo.retryNow(); kotlinx.coroutines.delay(800) } else attempt { Repo.refresh() }.onFailure { toast(ctx, it.message ?: "Couldn't refresh") }; refreshing = false } }, modifier = Modifier.fillMaxSize()) { content() }
 }
 
 @Composable
@@ -90,6 +92,25 @@ fun visibleSessions(st: State): List<Session> {
     return st.sessions.filter { s -> !s.hidden && (st.settings.showArchived || !s.archived) && pats.none { p -> (s.cwd ?: "").lowercase().contains(p) } }
 }
 
+// Automatic updates need one permission that only Android's settings can give.
+@Composable
+private fun AutoUpdateCard() {
+    val ctx = LocalContext.current
+    val prefs = Repo.prefs
+    var asked by remember { mutableStateOf(prefs.autoUpdateAsked) }
+    if (asked || !prefs.autoUpdate || !prefs.checkUpdates || rememberCanInstall()) return
+    Panel(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Column(Modifier.padding(14.dp)) {
+            Text("Keep ReCode up to date", fontWeight = FontWeight.SemiBold)
+            Text("New versions can install by themselves from GitHub while you aren't using ReCode. Android needs your permission for that once.", fontSize = 13.sp, color = LocalTones.current.muted, modifier = Modifier.padding(vertical = 6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { Updater.allowInstalls(ctx) }) { Text("Allow…") }
+                TextButton(onClick = { asked = true; prefs.autoUpdateAsked = true }) { Text("Not now") }
+            }
+        }
+    }
+}
+
 @Composable
 fun HomeScreen() {
     val ui = LocalUi.current
@@ -102,10 +123,10 @@ fun HomeScreen() {
     val runs by Repo.runs.collectAsState()
     val vault by Repo.vault.collectAsState()
     val working = runs.filter { it.status == "running" && s.attention.none { a -> a.kind == "waiting" && a.sessionId == it.sessionId } }
-    val busy = s.live.filter { it.status == "busy" }
+    val busy = s.live.filter { l -> l.status == "busy" && s.attention.none { it.kind == "waiting" && it.sessionId == l.sessionId } }
     val needs = s.attention.filter { it.kind == "waiting" }
     val finished = s.attention.filter { it.kind != "waiting" }
-    val hero = remember(s) { sessions.filter { !it.archived && s.live.none { l -> l.sessionId == it.id } && s.attention.none { a -> a.sessionId == it.id } }.maxByOrNull { it.lastUserTs ?: it.lastTs ?: 0 } }
+    val hero = remember(s, runs) { sessions.filter { !it.archived && s.live.none { l -> l.sessionId == it.id } && runs.none { r -> r.sessionId == it.id && r.status == "running" } && s.attention.none { a -> a.sessionId == it.id } }.maxByOrNull { it.lastUserTs ?: it.lastTs ?: 0 } }
     val recovery = s.recovery.filter { byId.containsKey(it.sessionId) }
 
     Refreshable {
@@ -115,6 +136,7 @@ fun HomeScreen() {
                     FilledTonalButton(onClick = { ui.newSession() }) { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("New") }
                 }
             }
+            if (Updater.canBeAutomatic) item { AutoUpdateCard() }
             if (recovery.isNotEmpty()) item {
                 Panel(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                     Column(Modifier.padding(14.dp)) {
@@ -154,7 +176,7 @@ fun HomeScreen() {
                 item { SectionTitle("Where you left off", Modifier.padding(horizontal = 16.dp)) }
                 item { HeroCard(hero) }
             }
-            val projects = s.projects.filter { it.exists && it.sessions > 0 }.sortedByDescending { it.lastTs }.take(10)
+            val projects = s.projects.filter { it.exists && (it.sessions > 0 || it.created) }.sortedByDescending { it.lastTs }.take(10)
             if (projects.isNotEmpty() || s.presets.isNotEmpty()) {
                 item { SectionTitle("Start", Modifier.padding(horizontal = 16.dp)) }
                 item {
@@ -174,7 +196,7 @@ fun HomeScreen() {
                 item { SectionTitle("Recent", Modifier.padding(horizontal = 16.dp)) { TextButton(onClick = { ui.tab(Route.Sessions) }) { Text("All sessions") } } }
                 items(recent, key = { "r" + it.id }) { r -> SessionRow(r, ui.liveOf(r.id), onClick = { ui.go(Route.SessionR(r.id)) }) }
             }
-            if (sessions.isEmpty()) item { Empty("No Claude Code sessions yet", "Start one with New, or from a project.") }
+            if (sessions.isEmpty()) item { if (s.sessions.any { !it.archived }) Empty("No sessions to show", "The ones there are have been hidden, or are in folders hidden in ReCode's settings on the PC.") else Empty("No Claude Code sessions yet", "Start one with New, or from a project.") }
         }
     }
 }

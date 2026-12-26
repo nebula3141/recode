@@ -88,8 +88,18 @@ object Repo {
         show(_vault.value.current)
         val cm = ctx.getSystemService(ConnectivityManager::class.java)
         cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { kick.trySend(Unit) }
+            override fun onAvailable(network: Network) { kick.trySend(Unit); scope.launch { onNetwork(network) } }
         })
+    }
+
+    // The phone moved to another network (Wi-Fi to mobile, say). The open stream would look
+    // alive for up to a minute with nothing coming through, so start it again now.
+    private var network: Network? = null
+    private var stream: Job? = null
+    private suspend fun onNetwork(n: Network) {
+        val moved = network != null && network != n
+        network = n
+        if (moved) { stream?.cancel(); api?.dropConnections() }
     }
 
     private fun setVault(v: Vault) { _vault.value = v; SecureStore.save(ctx, v) }
@@ -173,11 +183,18 @@ object Repo {
                     _features.value = hello.features.toSet()
                     _policy.value = hello.policy
                     enrol(a, hello)
-                    backoff = 1000L
                     refresh()
-                    val err = a.streamUntilClosed(host, onRun = { scope.launch { if (api === a) onRun(it) } }) { u -> scope.launch { if (api === a) onUpdate(u) } }
-                    if (err is Unpaired) throw err
+                    val since = SystemClock.elapsedRealtime()
+                    var err: Throwable? = null
+                    val s = launch { err = a.streamUntilClosed(host, onRun = { scope.launch { if (api === a) onRun(it) } }) { u -> scope.launch { if (api === a) onUpdate(u) } } }
+                    stream = s
+                    s.join()
+                    val moved = s.isCancelled
+                    (err as? Unpaired)?.let { throw it }
                     a.host = null // look for the best address again
+                    // A stream that ends right away would otherwise be reopened in a tight loop.
+                    if (moved || SystemClock.elapsedRealtime() - since > 5000) backoff = 1000L
+                    else { withTimeoutOrNull(backoff) { kick.receive() }; backoff = minOf(backoff * 2, 30_000L) }
                 } catch (e: Unpaired) {
                     removedByPc()
                     break
@@ -205,18 +222,21 @@ object Repo {
         if (!_policy.value.approve || "approve" !in _features.value) { _approver.value = Approver.Off; return }
         if (!ApproveKey.hasScreenLock(ctx)) { _approver.value = Approver.NoScreenLock; return }
         enrolJob = scope.launch {
-            runCatching {
-                val hello = known ?: a.hello(a.host ?: return@launch)
-                val id = a.pairing.deviceId
-                val mine = withContext(Dispatchers.IO) { ApproveKey.publicKey(id) }
-                _approver.value = when {
-                    hello.approverKey == null -> { a.enrolApprover(mine ?: withContext(Dispatchers.IO) { ApproveKey.create(id) }); Approver.Ready }
-                    mine != null && ApproveKey.fingerprint(mine) == hello.approverKey -> Approver.Ready
-                    else -> Approver.KeyChanged // the PC only takes a new key with a new pairing
-                }
-            }
+            // Tried a few times: one lost request must not leave "Setting up approvals…" there.
+            repeat(5) { n -> if (tryEnrol(a, known.takeIf { n == 0 })) return@launch; delay(2000L shl n) }
         }
     }
+
+    private suspend fun tryEnrol(a: Api, known: Hello?): Boolean = runCatching {
+        val hello = known ?: a.hello(a.host ?: (_conn.value as? Conn.Online)?.host ?: throw java.io.IOException("Not connected"))
+        val id = a.pairing.deviceId
+        val mine = withContext(Dispatchers.IO) { ApproveKey.publicKey(id) }
+        _approver.value = when {
+            hello.approverKey == null -> { a.enrolApprover(mine ?: withContext(Dispatchers.IO) { ApproveKey.create(id) }); Approver.Ready }
+            mine != null && ApproveKey.fingerprint(mine) == hello.approverKey -> Approver.Ready
+            else -> Approver.KeyChanged // the PC only takes a new key with a new pairing
+        }
+    }.isSuccess
 
     // After the user sets a screen lock, or comes back to the app.
     fun checkApprover() { val a = api ?: return; if (_approver.value == Approver.NoScreenLock || _approver.value == Approver.Unknown) if (_conn.value is Conn.Online) enrol(a, null) }

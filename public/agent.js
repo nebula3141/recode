@@ -2,10 +2,11 @@
 /* Working with Claude from inside ReCode: approvals, replies, change review, tasks, usage.
    Loaded before app.js; uses its state (S) and helpers only from functions called later. */
 
-const A = { drafts: {}, images: {}, modes: {}, changes: {}, diffs: {}, usage: {}, sending: new Set() };
+const A = { drafts: {}, images: {}, modes: {}, changes: {}, diffs: {}, usage: {}, sending: new Set(), diffing: new Set() };
 const REPLY_MODES = [['default', 'Ask before acting'], ['acceptEdits', 'Accept file edits'], ['plan', 'Plan only']];
 
 const jobOf = (id) => (S.data.jobs || []).find((j) => j.sessionId === id && !j.endedAt);
+const isRunning = (id) => !!(liveOf(id) || jobOf(id));
 const lastJobOf = (id) => (S.data.jobs || []).find((j) => j.sessionId === id);
 const asksOf = (id) => (S.data.approvals || []).filter((a) => a.sessionId === id);
 const titleOf = (id, cwd) => (S.byId.get(id) || {}).title || baseName(cwd) || 'New session';
@@ -67,8 +68,12 @@ async function askDialog(id) {
       ${a.kind === 'question' ? '' : `<div class="field"><label for="ask-why">If you deny it, tell Claude why (optional)</label><input id="ask-why" class="input" placeholder="Use the staging database instead"></div>`}
     </div>
     <div class="mf"><span class="muted" style="font-size:12px">${a.kind === 'question' ? '' : 'Allows this one request only.'}</span><span class="sp"></span><button class="btn" id="ask-no">${a.kind === 'plan' ? 'Keep planning' : a.kind === 'question' ? 'Skip' : 'Deny'}</button><button class="btn primary" id="ask-yes">${a.kind === 'question' ? 'Send answer' : a.kind === 'plan' ? 'Approve plan' : 'Allow once'}</button></div>`);
+  let sending = false;
   const send = async (body) => {
+    if (sending) return;
+    sending = true; const bs = m.el.querySelectorAll('#ask-no, #ask-yes'); bs.forEach((b) => { b.disabled = true; });
     try { await api('/api/approvals/' + id, { body: { digest: a.digest, ...body } }); m.close(); dropAsk(id); } catch (e) { toast(e.message, 'err'); if (/already/.test(e.message)) { m.close(); dropAsk(id); } }
+    finally { sending = false; bs.forEach((b) => { b.disabled = false; }); }
   };
   m.el.querySelector('#ask-no').onclick = () => { const w = m.el.querySelector('#ask-why'); send({ decision: 'deny', message: w ? w.value : '' }); };
   m.el.querySelector('#ask-yes').onclick = () => {
@@ -83,7 +88,7 @@ async function askDialog(id) {
     send({ decision: 'allow', answers });
   };
   // Focus must not land on "Allow", so a stray Enter can't approve something unread.
-  setTimeout(() => { const x = m.el.querySelector(qs.length ? '.ask-q input' : '#ask-why'); if (x) x.focus(); }, 10);
+  setTimeout(() => { const x = m.el.querySelector(qs.length ? '.ask-q input' : '#ask-why'); if (x) x.focus(); else m.el.querySelector('#ask-no').focus(); }, 10);
 }
 function dropAsk(id) { S.data.approvals = S.data.approvals.filter((a) => a.id !== id); render(); }
 
@@ -116,13 +121,14 @@ function streamHtml(s, entries) {
 }
 
 async function sendReply(id) {
-  const text = (A.drafts[id] || '').trim(); const images = A.images[id] || [];
+  const draft = A.drafts[id] || ''; const text = draft.trim(); const images = A.images[id] || [];
   if ((!text && !images.length) || A.sending.has(id)) return;
-  A.sending.add(id);
+  A.sending.add(id); const sent = new Set(images);
   try {
-    const j = await api('/api/jobs', { body: { sessionId: id, text, images, permissionMode: A.modes[id] || 'default' } });
-    delete A.drafts[id]; delete A.images[id];
-    const el = document.getElementById('reply-' + id); if (el) el.value = '';
+    const j = await api('/api/jobs', { body: { sessionId: id, text, images: [...images], permissionMode: A.modes[id] || 'default' } });
+    // Keep what was typed or attached while this was being sent.
+    if ((A.drafts[id] || '') === draft) { delete A.drafts[id]; const el = document.getElementById('reply-' + id); if (el) el.value = ''; }
+    if (A.images[id]) A.images[id] = A.images[id].filter((x) => !sent.has(x));
     upsertJob(j); S.tab = 'convo'; S.scrolledConvo = null;
   } catch (e) { toast(e.message, 'err'); } finally { A.sending.delete(id); render(); }
 }
@@ -159,7 +165,7 @@ function loadChanges(s) {
   if (c && (c.loading || (c.size === s.size && Date.now() - c.at < 15000))) return;
   A.changes[s.id] = { ...(c || {}), loading: true };
   Promise.all([api(`/api/session/${s.id}/changes`), api(`/api/session/${s.id}/git`).catch((e) => ({ error: e.message, files: [] }))])
-    .then(([edits, git]) => { if (c && c.size !== s.size) for (const k of Object.keys(A.diffs)) if (k.startsWith(s.id)) delete A.diffs[k]; A.changes[s.id] = { edits, git, size: s.size, at: Date.now() }; })
+    .then(([edits, git]) => { for (const [k, d] of Object.entries(A.diffs)) if (k.startsWith(s.id + ':git:') || (k.startsWith(s.id) && c && c.size !== s.size)) d.stale = true; A.changes[s.id] = { edits, git, size: s.size, at: Date.now() }; })
     .catch((e) => { A.changes[s.id] = { error: e.message, size: s.size, at: Date.now() }; })
     .finally(() => { if (S.route.arg === s.id && S.tab === 'files') render(); });
 }
@@ -187,9 +193,13 @@ function detailChanges(s) {
 
 document.addEventListener('toggle', async (e) => {
   const d = e.target;
-  if (!d.matches || !d.matches('details[data-diff]') || !d.open || A.diffs[d.dataset.k]) return;
+  if (!d.matches || !d.matches('details[data-diff]') || !d.open) return;
   const { k, sid, file, diff } = d.dataset;
+  // An out-of-date diff stays on screen until the new one is here.
+  if ((A.diffs[k] && !A.diffs[k].stale) || A.diffing.has(k)) return;
+  A.diffing.add(k);
   try { A.diffs[k] = await api(`/api/session/${sid}/${diff === 'git' ? 'git-diff' : 'diff'}?file=${encodeURIComponent(file)}`); } catch (err) { A.diffs[k] = { error: err.message }; }
+  A.diffing.delete(k);
   render();
 }, true);
 
@@ -234,21 +244,25 @@ function taskDialog(init = {}) {
         <div class="field"><label for="t-when">When</label><select id="t-when" class="select"><option value="next">Next in line</option><option value="at">At a set time</option>${busy.length ? '<option value="after">After a session finishes</option>' : ''}</select></div>
         <div class="field" id="t-at-f" hidden><label for="t-at">Time</label><input id="t-at" type="datetime-local" class="input" value="${local}"></div>
         <div class="field" id="t-after-f" hidden><label for="t-after">Session</label><select id="t-after" class="select">${[...new Set(busy)].map((id) => `<option value="${attr(id)}">${esc(titleOf(id))}</option>`).join('')}</select></div>
-        <div class="field"><label for="t-mode">What Claude may do</label><select id="t-mode" class="select">${REPLY_MODES.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></div>
+        <div class="field"><label for="t-mode">What Claude may do</label><select id="t-mode" class="select">${REPLY_MODES.map(([v, t]) => `<option value="${v}" ${s && A.modes[s.id] === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
       </div>
+      ${s && (A.images[s.id] || []).length ? '<div class="err-box">Tasks can\'t include pictures. The ones you attached stay with your reply.</div>' : ''}
       <span class="hint">If Claude asks for permission while a task runs, it waits for you up to 30 minutes, then takes it as a no.</span>
     </div>
-    <div class="mf"><span class="sp"></span><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="t-go">Add task</button></div>`);
+    <div class="mf"><span class="sp"></span><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="t-go">Add task</button></div>`, { guard: true });
   const $ = (id) => m.el.querySelector('#' + id);
   $('t-when').onchange = () => { $('t-at-f').hidden = $('t-when').value !== 'at'; $('t-after-f').hidden = $('t-when').value !== 'after'; };
   $('t-go').onclick = async () => {
-    const kind = $('t-when').value;
+    const kind = $('t-when').value; const text = $('t-text').value;
+    if (!text.trim()) { toast('Write the task first', 'err'); $('t-text').focus(); return; }
+    if (!s && !$('t-cwd').value) { toast('Start a session in a project first', 'err'); return; }
+    $('t-go').disabled = true;
     try {
-      S.data.queue = await api('/api/queue', { body: { sessionId: s ? s.id : undefined, cwd: s ? undefined : $('t-cwd').value, text: $('t-text').value, permissionMode: $('t-mode').value,
+      S.data.queue = await api('/api/queue', { body: { sessionId: s ? s.id : undefined, cwd: s ? undefined : $('t-cwd').value, text, permissionMode: $('t-mode').value,
         when: { kind, at: kind === 'at' ? new Date($('t-at').value).getTime() : undefined, sessionId: kind === 'after' ? $('t-after').value : undefined } } });
       if (s) { delete A.drafts[s.id]; const el = document.getElementById('reply-' + s.id); if (el) el.value = ''; }
       m.close(); toast('Task added'); render();
-    } catch (e) { toast(e.message, 'err'); }
+    } catch (e) { toast(e.message, 'err'); $('t-go').disabled = false; }
   };
 }
 
@@ -256,7 +270,12 @@ function taskDialog(init = {}) {
 
 function usageSection(width) {
   const days = S.insightsRange || 365; const u = A.usage[days];
-  if (!u || u.rev !== S.rev) { if (!u || !u.loading) { A.usage[days] = { ...(u || {}), loading: true, rev: S.rev }; api('/api/usage?days=' + days).then((r) => { A.usage[days] = { ...r, rev: S.rev }; if (S.route.view === 'insights') render(); }).catch((e) => { A.usage[days] = { error: e.message, rev: S.rev }; }); } }
+  if (!u || (u.rev !== S.rev && !u.loading)) {
+    const rev = S.rev; const show = () => { if (S.route.view === 'insights') render(); };
+    A.usage[days] = { ...(u || {}), error: null, loading: true, rev };
+    api('/api/usage?days=' + days).then((r) => { A.usage[days] = { ...r, rev }; show(); }).catch((e) => { A.usage[days] = { error: e.message, rev }; show(); });
+  }
+  if (u && u.error) return `<div class="card pad" style="margin-top:16px"><div class="err-box">Couldn't add up usage: ${esc(u.error)}</div></div>`;
   if (!u || !u.days) return '<div class="card pad muted" style="margin-top:16px">Adding up usage…</div>';
   const n = u.days.length;
   const data = u.days.map((d) => { const t = parseDayKey(d.day); return { label: new Date(t).toLocaleDateString(undefined, n > 60 ? { month: 'short' } : { day: 'numeric', month: 'short' }), value: d.cost, key: d.day, tip: `${fmtDate(t, true)}\n${money(d.cost)}\n${fmtNum(d.out)} output · ${fmtNum(d.in + d.cw)} input · ${fmtNum(d.cr)} cached` }; });
@@ -276,7 +295,7 @@ function usageSection(width) {
 
 const AGENT_ACTIONS = {
   'ask-open': (el) => askDialog(el.dataset.id),
-  'ask-deny': async (el) => { el.disabled = true; try { await api('/api/approvals/' + el.dataset.id, { body: { decision: 'deny' } }); } catch (e) { toast(e.message, 'err'); } dropAsk(el.dataset.id); },
+  'ask-deny': async (el) => { el.disabled = true; try { await api('/api/approvals/' + el.dataset.id, { body: { decision: 'deny' } }); dropAsk(el.dataset.id); } catch (e) { toast(e.message, 'err'); el.disabled = false; if (/already/.test(e.message)) dropAsk(el.dataset.id); } },
   'open-convo': (el) => { S.tab = 'convo'; S.scrolledConvo = null; go('sessions', el.dataset.sid); render(); },
   'job-stop': async (el) => { el.disabled = true; try { await api(`/api/jobs/${el.dataset.id}/stop`, { body: {} }); } catch (e) { toast(e.message, 'err'); } },
   'reply-send': (el) => sendReply(el.dataset.sid),

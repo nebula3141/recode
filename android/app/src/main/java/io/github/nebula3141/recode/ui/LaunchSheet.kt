@@ -2,6 +2,9 @@
 
 package io.github.nebula3141.recode.ui
 
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.SheetState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -79,21 +83,25 @@ fun LaunchSheet(init: LaunchOpts) {
     var dirs by remember(init) { mutableStateOf(init.addDirs?.joinToString("\n") ?: "") }
     var preview by remember { mutableStateOf<String?>(null) }
     var previewErr by remember { mutableStateOf<String?>(null) }
+    var known by remember { mutableStateOf(true) }
     var savePreset by remember { mutableStateOf(false) }
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // Swiping or tapping outside must not throw away what was written; Cancel does.
+    val written = (o.prompt ?: "") != (init.prompt ?: "") || (o.name ?: "") != (init.name ?: "") || dirs != (init.addDirs?.joinToString("\n") ?: "")
+    val sheet = rememberKeepingSheetState(written)
     val final = o.copy(addDirs = dirs.lines().map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { null }, name = o.name?.ifBlank { null }, prompt = o.prompt?.ifBlank { null }, model = o.model?.ifBlank { null })
     val isSession = init.sessionId != null
     val policy by Repo.policy.collectAsState()
     // Without a terminal: Claude answers in the background and the chat stays in ReCode.
     val canChat = policy.approve && !isSession && o.mode == "new"
-    var chat by remember(init) { mutableStateOf(true) }
+    // A background run has no extra folders and no desktop app, so a preset with those starts on the PC.
+    var chat by remember(init) { mutableStateOf(init.addDirs.isNullOrEmpty() && init.target != "desktop") }
     val inChat = canChat && chat
 
-    LaunchedEffect(final) {
+    LaunchedEffect(final, conn is Conn.Online) {
         delay(300)
         if (final.cwd.isNullOrBlank() && final.mode != "resume" && final.mode != "fork") { preview = null; previewErr = null; return@LaunchedEffect }
-        runCatching { Repo.call { post("/api/command", JsonCfg.encodeToJsonElement(LaunchOpts.serializer(), final), CommandPreview.serializer()) } }
-            .onSuccess { preview = it.command; previewErr = null }.onFailure { previewErr = it.message; preview = null }
+        attempt { Repo.call { post("/api/command", JsonCfg.encodeToJsonElement(LaunchOpts.serializer(), final), CommandPreview.serializer()) } }
+            .onSuccess { preview = it.command; previewErr = null; known = it.known != false }.onFailure { previewErr = it.message; preview = null }
     }
 
     ModalBottomSheet(onDismissRequest = { ui.launchInit = null }, sheetState = sheet, containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
@@ -119,10 +127,14 @@ fun LaunchSheet(init: LaunchOpts) {
                     FilterChip(chat, { chat = true }, { Text("Chat here") })
                     FilterChip(!chat, { chat = false }, { Text("Open on the PC") })
                 }
-                if (chat) Text("Claude works in the background on the PC, and you read and reply here.", fontSize = 12.5.sp, color = LocalTones.current.muted)
+                if (chat && !known) Text("Claude Code hasn't been used in this folder yet. Choose “Open on the PC” for the first session, where you confirm that you trust the folder.", fontSize = 12.5.sp, color = LocalTones.current.wait)
+                else if (chat) Text("Claude works in the background on the PC, and you read and reply here.", fontSize = 12.5.sp, color = LocalTones.current.muted)
             }
 
-            if (!isSession) FolderField(o.cwd ?: "") { o = o.copy(cwd = it) }
+            if (!isSession) Column {
+                FolderField(o.cwd ?: "") { o = o.copy(cwd = it) }
+                TextButton(onClick = { ui.browse = Browse(o.cwd) { o = o.copy(cwd = it) } }) { Icon(Icons.Filled.FolderOpen, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Browse or make a folder…") }
+            }
 
             OutlinedTextField(o.prompt ?: "", { o = o.copy(prompt = it) }, Modifier.fillMaxWidth(), label = { Text(if (inChat) "What should Claude do?" else "Message to send (optional)") }, minLines = 2, maxLines = 8)
             OutlinedTextField(o.name ?: "", { o = o.copy(name = it) }, Modifier.fillMaxWidth(), label = { Text("Session name (optional)") }, singleLine = true)
@@ -159,7 +171,7 @@ fun LaunchSheet(init: LaunchOpts) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (inChat) Button(onClick = {
                     ui.send(RunRequest(final.prompt!!.trim(), cwd = final.cwd, model = final.model, permissionMode = final.permissionMode, effort = final.effort, name = final.name), null) { r -> ui.launchInit = null; ui.go(Route.SessionR(r.sessionId)) }
-                }, enabled = ui.sending == null && !final.prompt.isNullOrBlank() && !final.cwd.isNullOrBlank()) { Text(if (ui.sending != null) "Starting…" else "Start") }
+                }, enabled = known && ui.sending == null && !final.prompt.isNullOrBlank() && !final.cwd.isNullOrBlank()) { Text(if (ui.sending != null) "Starting…" else "Start") }
                 else Button(onClick = { ui.launch(final) }, enabled = !ui.busy && previewErr == null && (isSession || !final.cwd.isNullOrBlank())) {
                     if (ui.busy) { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary); Spacer(Modifier.width(8.dp)) }
                     Text(when (o.mode) { "resume" -> "Resume"; "fork" -> "Fork"; else -> "Start" })
@@ -184,6 +196,13 @@ fun LaunchSheet(init: LaunchOpts) {
     }
 }
 
+// A bottom sheet that only closes by itself while nothing would be lost.
+@Composable
+fun rememberKeepingSheetState(keep: Boolean): SheetState {
+    val now by rememberUpdatedState(keep)
+    return rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || !now })
+}
+
 // Folder box with the PC's autocomplete: known projects first, then real folders as you type.
 @Composable
 private fun FolderField(value: String, onChange: (String) -> Unit) {
@@ -191,7 +210,7 @@ private fun FolderField(value: String, onChange: (String) -> Unit) {
     var focusedTyping by remember { mutableStateOf(false) }
     LaunchedEffect(value) {
         delay(200)
-        items = runCatching { Repo.call { get("/api/complete-dir?q=" + java.net.URLEncoder.encode(value, "UTF-8"), DirCompletion.serializer()) }.items }.getOrDefault(emptyList())
+        items = attempt { Repo.call { get("/api/complete-dir?q=" + java.net.URLEncoder.encode(value, "UTF-8"), DirCompletion.serializer()) }.items }.getOrDefault(emptyList())
     }
     Column {
         OutlinedTextField(value, { onChange(it); focusedTyping = true }, Modifier.fillMaxWidth(), label = { Text("Folder on the PC") }, singleLine = true, leadingIcon = { Icon(Icons.Filled.Folder, null) })
@@ -247,7 +266,7 @@ fun TrackingDialog(t: Tracking) {
     val off = live != null && url == null && (live.remote == false || link == null) && settled
     LaunchedEffect(t) { delay(60_000); timedOut = true }
     LaunchedEffect(t, live?.pid) { if (live != null) { delay(if (t.already) 0 else 8_000); settled = true } }
-    LaunchedEffect(t) { while (true) { delay(3000); runCatching { Repo.refresh() } } }
+    LaunchedEffect(t) { while (true) { delay(3000); attempt { Repo.refresh() } } }
     LaunchedEffect(url) {
         if (url != null && !t.already && Repo.prefs.openInClaudeAfterLaunch) { openRemote(ctx, url); ui.tracking = null }
     }

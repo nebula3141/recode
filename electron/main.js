@@ -1,8 +1,9 @@
 'use strict';
 // ReCode — desktop app entry point (Electron main process).
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeTheme, Menu, Tray, Notification, nativeImage, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeTheme, Menu, Tray, Notification, nativeImage, safeStorage, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { pathToFileURL } = require('url');
 
 // The app was first released as "Claude Launcher"; keep using that folder if it exists
 // so pins, notes, settings and window position survive the rename.
@@ -43,8 +44,17 @@ function saveBounds() {
   try { fs.writeFileSync(STATE_FILE, JSON.stringify({ ...win.getNormalBounds(), maximized: win.isMaximized() })); } catch { /* ignore */ }
 }
 
+// The saved spot may be on a monitor that is no longer connected.
+function onScreen(b) {
+  if (![b.x, b.y, b.width, b.height].every(Number.isFinite)) return false;
+  return screen.getAllDisplays().some(({ workArea: w }) => Math.min(b.x + b.width, w.x + w.width) - Math.max(b.x, w.x) > 120 && b.y >= w.y - 10 && b.y < w.y + w.height - 60);
+}
+
+const PAGE = path.join(ROOT, 'public', 'index.html');
+
 function createWindow(opts = {}) {
   const b = SHOT ? {} : readBounds();
+  if (!onScreen(b)) { delete b.x; delete b.y; }
   const [w, h] = (arg('size') || '').split('x').map(Number);
   const dark = nativeTheme.shouldUseDarkColors;
   win = new BrowserWindow({
@@ -70,7 +80,7 @@ function createWindow(opts = {}) {
   if (b.maximized && !SHOT) win.maximize();
 
   const route = arg('route');
-  win.loadFile(path.join(ROOT, 'public', 'index.html'), {
+  win.loadFile(PAGE, {
     ...(route ? { hash: '/' + route.replace(/^#?\/?/, '') } : {}),
     ...(SHOT ? { query: { shot: '1' } } : {}),
   });
@@ -78,7 +88,7 @@ function createWindow(opts = {}) {
 
   // Links open in the default browser; the app window never navigates away.
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https?:\/\//.test(url)) shell.openExternal(url); } });
+  win.webContents.on('will-navigate', (e, url) => { if (url.split(/[?#]/)[0].toLowerCase() !== pathToFileURL(PAGE).href.toLowerCase()) { e.preventDefault(); if (/^https?:\/\//.test(url)) shell.openExternal(url); } });
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown') return;
     if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) { win.webContents.toggleDevTools(); e.preventDefault(); }
@@ -86,13 +96,14 @@ function createWindow(opts = {}) {
   });
   win.on('close', (e) => {
     saveBounds();
+    if (!quitting && !SHOT && !settings().runInBackground && service.activeJobs()) { e.preventDefault(); app.quit(); return; } // asks first
     // With "run in background" on, closing hides the window; ReCode stays in the tray.
     if (!quitting && !SHOT && settings().runInBackground) {
       e.preventDefault();
       win.hide();
       if (!trayHintShown && Notification.isSupported()) {
         trayHintShown = true;
-        new Notification({ title: 'ReCode is still running', body: 'It keeps watching your Claude Code sessions. Open or quit it from the tray icon.', silent: true }).show();
+        notify({ title: 'ReCode is still running', body: 'It keeps watching your Claude Code sessions. Open or quit it from the tray icon.', silent: true });
       }
     }
   });
@@ -117,6 +128,15 @@ function createWindow(opts = {}) {
   }
 }
 
+// A notification that is garbage collected stops reacting to clicks, so recent ones are kept.
+const shownNotes = [];
+function notify(o, onClick) {
+  const n = new Notification(o);
+  if (onClick) n.on('click', onClick);
+  shownNotes.push(n); if (shownNotes.length > 30) shownNotes.shift();
+  n.show();
+}
+
 // ---------- IPC ----------
 
 const hooks = {
@@ -128,12 +148,16 @@ const hooks = {
     });
     return r.canceled ? null : r.filePaths[0];
   },
-  quit: () => app.quit(),
+  quit: () => { quitConfirmed = true; app.quit(); }, // the page has already asked
   openExternal: (url) => { if (url.startsWith('https://')) shell.openExternal(url); },
 };
 
+// The window opens before the sessions have been read; its first request waits for that.
+let ready = null;
+
 ipcMain.handle('api', async (_e, req) => {
   try {
+    await ready;
     const data = await service.handle(req.method || 'GET', req.path, req.query || {}, req.body || {}, hooks);
     return { ok: true, data };
   } catch (err) {
@@ -215,9 +239,7 @@ function onAttention(items) {
     const before = new Set(lastAttention.filter((i) => i.kind === 'waiting').map((i) => i.sessionId));
     for (const i of items) {
       if (i.kind !== 'waiting' || before.has(i.sessionId)) continue;
-      const n = new Notification({ title: 'Claude needs you', body: i.title + (i.waitingFor ? ' — ' + i.waitingFor : '') });
-      n.on('click', () => openAttention(i));
-      n.show();
+      notify({ title: 'Claude needs you', body: i.title + (i.waitingFor ? ' — ' + i.waitingFor : '') }, () => openAttention(i));
     }
   }
   lastAttention = items;
@@ -261,7 +283,7 @@ function configureRemote() {
     unprotect: (buf) => safeStorage.decryptString(buf),
     onPaired: (d) => {
       // Not in --shot runs: from an unpackaged electron.exe, showing a notification makes Windows add an "Electron" Start menu shortcut.
-      if (!SHOT && Notification.isSupported()) new Notification({ title: 'Phone paired with ReCode', body: `${d.name} can now use ReCode. Remove it any time in Settings > Phone access.` }).show();
+      if (!SHOT && Notification.isSupported()) notify({ title: 'Phone paired with ReCode', body: `${d.name} can now use ReCode. Remove it any time in Settings > Phone access.` });
     },
     // Phone connected, paired, removed...: let an open Settings page refresh (coalesced).
     onChange: () => {
@@ -287,8 +309,9 @@ app.whenReady().then(async () => {
   if (process.platform === 'win32') app.setAppUserModelId('io.github.nebula3141.recode'); // notifications + taskbar identity
   service.updater.configure({ version: app.getVersion(), exePath: process.execPath, packaged: app.isPackaged });
   configureRemote();
-  await service.init();
+  ready = service.init();
   createWindow({ hidden: START_HIDDEN });
+  await ready.catch((e) => console.error('init', e)); // the page shows it
   service.startTicker((d) => {
     if (win && !win.isDestroyed()) win.webContents.send('update', d);
     if (d.job) { remote.broadcast(d); return; }
@@ -300,5 +323,17 @@ app.whenReady().then(async () => {
   scheduleUpdateChecks();
 });
 
-app.on('before-quit', () => { quitting = true; remote.stop(); if (!SHOT) service.shutdown(); });
+// Quitting stops background replies and tasks, so ask while there are any.
+let quitConfirmed = false; let asking = false;
+app.on('before-quit', (e) => {
+  const n = SHOT || quitting || quitConfirmed ? 0 : service.activeJobs();
+  if (n) {
+    e.preventDefault();
+    if (asking) return;
+    asking = true;
+    dialog.showMessageBox({ type: 'question', title: 'Quit ReCode?', message: `Claude is still working on ${n === 1 ? 'a background reply or task' : n + ' background replies or tasks'}.`, detail: 'Quitting stops that. Sessions in terminals keep running.', buttons: ['Quit anyway', 'Keep running'], defaultId: 1, cancelId: 1, noLink: true })
+      .then((r) => { if (r.response === 0) { quitConfirmed = true; app.quit(); } }).finally(() => { asking = false; });
+    return;
+  }
+  quitting = true; remote.stop(); if (!SHOT) service.shutdown(); });
 app.on('window-all-closed', () => { if (quitting || SHOT || !settings().runInBackground) app.quit(); });

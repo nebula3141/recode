@@ -1,5 +1,10 @@
 package io.github.nebula3141.recode.ui
 
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import android.os.Build
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -54,6 +59,7 @@ import io.github.nebula3141.recode.MainActivity
 import io.github.nebula3141.recode.Notifier
 import io.github.nebula3141.recode.Pairing
 import io.github.nebula3141.recode.Repo
+import io.github.nebula3141.recode.UpdateJob
 import io.github.nebula3141.recode.Updater
 import io.github.nebula3141.recode.WatchService
 import kotlinx.coroutines.launch
@@ -81,12 +87,17 @@ fun SettingsScreen(activity: MainActivity) {
     val features by Repo.features.collectAsState()
     val tones = LocalTones.current
 
+    // Android's own switch can be off while ReCode's is on: show what is really the case, also
+    // after coming back from Android's settings.
+    var allowed by remember { mutableStateOf(Notifier.allowed(ctx)) }
+    LifecycleResumeEffect(Unit) { allowed = Notifier.allowed(ctx); WatchService.sync(ctx); onPauseOrDispose { } }
+
     val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        notify = ok; prefs.notify = ok; WatchService.sync(ctx)
-        if (!ok) toast(ctx, "Notifications are blocked for ReCode in Android settings")
+        allowed = ok; WatchService.sync(ctx) // stays on in ReCode, so allowing it in Android later is enough
+        if (!ok) openNotificationSettings(ctx)
     }
 
-    val askInfo = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (!ok) toast(ctx, "Notifications are blocked for ReCode in Android settings") }
+    val askInfo = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> allowed = Notifier.allowed(ctx); if (!ok) openNotificationSettings(ctx) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
         Header("Settings", back = { ui.back() })
@@ -126,11 +137,17 @@ fun SettingsScreen(activity: MainActivity) {
         TextButton(onClick = { ui.go(Route.AddPc) }, modifier = Modifier.padding(horizontal = 8.dp)) { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Add a PC") }
 
         SectionTitle("Notifications", Modifier.padding(horizontal = 16.dp))
-        Toggle("Notify me when Claude needs me", "Keeps a connection to ${pairing?.pc ?: "your PC"} in the background, with a small ongoing notification." + if (vault.pairings.size > 1) " Only the PC being shown is watched." else "", notify) { on ->
-            if (on && ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
-            else { notify = on; prefs.notify = on; WatchService.sync(ctx) }
+        Toggle("Notify me when Claude needs me", "Keeps a connection to ${pairing?.pc ?: "your PC"} in the background, with a small ongoing notification." + if (vault.pairings.size > 1) " Only the PC being shown is watched." else "", notify && allowed) { on ->
+            if (on && !Notifier.allowed(ctx)) {
+                notify = true; prefs.notify = true
+                if (Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS) else openNotificationSettings(ctx)
+            } else { notify = on; prefs.notify = on; WatchService.sync(ctx) }
         }
-        Toggle("Also when a session finishes", "Not just when it's blocked on a question or permission.", finished, enabled = notify) { finished = it; prefs.notifyFinished = it }
+        if (notify && !allowed) Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Notifications for ReCode are blocked in Android's settings.", fontSize = 12.5.sp, color = tones.wait, modifier = Modifier.weight(1f))
+            TextButton(onClick = { openNotificationSettings(ctx) }) { Text("Open settings") }
+        }
+        Toggle("Also when a session finishes", "Not just when it's blocked on a question or permission.", finished, enabled = notify && allowed) { finished = it; prefs.notifyFinished = it }
 
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
@@ -141,7 +158,7 @@ fun SettingsScreen(activity: MainActivity) {
                 TextButton(onClick = { costMenu = true }) { Text(if (cost == 0) "Off" else "$$cost") }
                 DropdownMenu(costMenu, { costMenu = false }) { for (v in listOf(0, 5, 10, 25, 50, 100, 200)) DropdownMenuItem({ Text(if (v == 0) "Off" else "$$v") }, {
                     costMenu = false; cost = v; prefs.costAlert = v; Repo.recheckCost()
-                    if (v > 0 && !Notifier.allowed(ctx)) askInfo.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    if (v > 0 && !Notifier.allowed(ctx)) { if (Build.VERSION.SDK_INT >= 33) askInfo.launch(Manifest.permission.POST_NOTIFICATIONS) else openNotificationSettings(ctx) }
                 }) }
             }
         }
@@ -168,7 +185,16 @@ fun SettingsScreen(activity: MainActivity) {
 
         SectionTitle("Updates", Modifier.padding(horizontal = 16.dp))
         UpdatePanel()
-        Toggle("Check for new versions", "Asks GitHub once a day when ReCode opens. Nothing about you or your PC is sent.", updates) { updates = it; prefs.checkUpdates = it }
+        Toggle("Check for new versions", "Asks GitHub about twice a day. Nothing about you or your PC is sent.", updates) { updates = it; prefs.checkUpdates = it; UpdateJob.sync(ctx) }
+        if (Updater.canBeAutomatic) {
+            var auto by remember { mutableStateOf(prefs.autoUpdate) }
+            val allowed = rememberCanInstall()
+            Toggle("Install them automatically", "Downloads, checks and installs a new version while you aren't using ReCode.", auto && updates, enabled = updates) { auto = it; prefs.autoUpdate = it; if (it && !allowed) Updater.allowInstalls(ctx) }
+            if (auto && updates && !allowed) Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Android has to allow ReCode to install its own updates first.", Modifier.weight(1f), fontSize = 13.sp, color = tones.wait)
+                TextButton(onClick = { Updater.allowInstalls(ctx) }) { Text("Allow…") }
+            }
+        }
 
         SectionTitle("PC", Modifier.padding(horizontal = 16.dp))
         Row(Modifier.padding(horizontal = 16.dp)) { OutlinedButton(onClick = { ui.rebuild() }) { Text("Rebuild index") } }
@@ -193,9 +219,24 @@ fun SettingsScreen(activity: MainActivity) {
     ) }
 }
 
+private fun openNotificationSettings(ctx: Context) {
+    toast(ctx, "Allow notifications for ReCode here")
+    try { ctx.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: android.content.ActivityNotFoundException) { }
+}
+
+// Whether Android lets ReCode install updates; looked up again on coming back from its settings.
+@Composable
+fun rememberCanInstall(): Boolean {
+    val ctx = LocalContext.current
+    var ok by remember { mutableStateOf(Updater.canInstall(ctx)) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { ok = Updater.canInstall(ctx); onPauseOrDispose { } }
+    return ok
+}
+
 @Composable
 private fun UpdatePanel() {
     val ctx = LocalContext.current
+    val allowed = rememberCanInstall()
     val s by Updater.status.collectAsState()
     val tones = LocalTones.current
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -208,17 +249,14 @@ private fun UpdatePanel() {
             is Updater.Status.Available -> {
                 Text("ReCode ${x.version} is out", fontWeight = FontWeight.SemiBold)
                 if (x.notes.isNotBlank()) Text(x.notes, fontSize = 13.sp, color = tones.muted, maxLines = 8, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(vertical = 6.dp))
-                if (Updater.canInstall(ctx)) Button(onClick = { Repo.scope.launch { Updater.downloadAndInstall(ctx) } }) { Text("Download and install") }
+                if (allowed) Button(onClick = { Repo.scope.launch { Updater.downloadAndInstall(ctx) } }) { Text("Download and install") }
                 else {
                     Text("Android asks you to allow ReCode to install its own updates first.", fontSize = 13.sp, color = tones.muted, modifier = Modifier.padding(bottom = 6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { Updater.allowInstalls(ctx) }) { Text("Allow…") }
-                        OutlinedButton(onClick = { Repo.scope.launch { if (Updater.canInstall(ctx)) Updater.downloadAndInstall(ctx) else toast(ctx, "Not allowed yet") } }) { Text("Then install") }
-                    }
+                    Button(onClick = { Updater.allowInstalls(ctx) }) { Text("Allow…") }
                 }
             }
             is Updater.Status.Downloading -> { Text("Downloading ${x.version}… ${x.percent}%"); LinearProgressIndicator({ x.percent / 100f }, Modifier.fillMaxWidth().padding(top = 8.dp)) }
-            is Updater.Status.Installing -> Text("Checked. Android will ask you to confirm…")
+            is Updater.Status.Installing -> Text("Installing ${x.version}… ReCode closes for a moment.")
             is Updater.Status.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(x.message, Modifier.weight(1f), fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
                 TextButton(onClick = { Repo.scope.launch { Updater.check(ctx) } }) { Text("Try again") }

@@ -58,7 +58,7 @@ fun ShareSheet(shared: SharedIn, onClose: () -> Unit) {
     val taken = st?.live.orEmpty().map { it.sessionId }.toSet() + runs.filter { it.status == "running" }.map { it.sessionId }
     val recent = remember(st, taken) { st?.let { visibleSessions(it) }.orEmpty().filter { !it.archived && it.id !in taken }.sortedByDescending { it.lastTs ?: 0 }.take(8) }
 
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberKeepingSheetState(text != shared.text), containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).navigationBarsPadding().imePadding().padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Send to Claude Code", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             pairing?.let { Text("On ${it.pc}", fontSize = 13.sp, color = LocalTones.current.muted) }

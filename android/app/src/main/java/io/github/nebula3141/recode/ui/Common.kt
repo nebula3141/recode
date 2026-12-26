@@ -27,6 +27,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.nebula3141.recode.Live
+import io.github.nebula3141.recode.Repo
 import io.github.nebula3141.recode.Session
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -102,7 +105,8 @@ fun projectKey(p: String?) = p?.trimEnd('\\', '/')?.lowercase() ?: ""
 
 enum class Status(val label: String) { Busy("Working"), Waiting("Needs you"), Idle("Idle"), Resumable("Resumable"), Archived("Archived") }
 
-fun statusOf(s: Session, l: Live?): Status = when {
+fun statusOf(s: Session, l: Live?, working: Boolean = false): Status = when {
+    l == null && working -> Status.Busy
     l != null -> when (l.status) { "busy" -> Status.Busy; "waiting" -> Status.Waiting; else -> Status.Idle }
     s.archived -> Status.Archived
     else -> Status.Resumable
@@ -169,7 +173,8 @@ fun Empty(title: String, body: String? = null) {
 
 @Composable
 fun SessionRow(s: Session, live: Live?, onClick: () -> Unit, snippet: String? = null, showDate: Boolean = false) {
-    val st = statusOf(s, live)
+    val runs by Repo.runs.collectAsState()
+    val st = statusOf(s, live, runs.any { it.sessionId == s.id && it.status == "running" })
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Top,
@@ -252,5 +257,8 @@ fun openClaudeApp(ctx: Context) {
     val i = ctx.packageManager.getLaunchIntentForPackage(CLAUDE_PACKAGE)
     if (i != null) { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return }
     try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$CLAUDE_PACKAGE")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-    catch (_: ActivityNotFoundException) { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$CLAUDE_PACKAGE")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    catch (_: ActivityNotFoundException) {
+        try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$CLAUDE_PACKAGE")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        catch (_: ActivityNotFoundException) { toast(ctx, "The Claude app isn't installed") }
+    }
 }

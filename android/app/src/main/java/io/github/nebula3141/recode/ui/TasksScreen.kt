@@ -88,7 +88,7 @@ fun TasksScreen() {
         Column { Header("Tasks"); Empty("Tasks are off", if ("queue" !in features) "Update ReCode on the PC to queue tasks from here." else "Turn on “Phones can approve and reply” in ReCode on the PC: Settings → Phone access.") }
         return
     }
-    LaunchedEffect(brief, again) { runCatching { Repo.call { get("/api/queue", Queue.serializer()) } }.onSuccess { q = it; err = null }.onFailure { err = it.message } }
+    LaunchedEffect(brief, again) { attempt { Repo.call { get("/api/queue", Queue.serializer()) } }.onSuccess { q = it; err = null }.onFailure { err = it.message } }
     val reload = { again++; Unit }
     val open = q?.tasks.orEmpty().filter { it.endedAt == null }
     val done = q?.tasks.orEmpty().filter { it.endedAt != null }.sortedByDescending { it.endedAt }
@@ -167,15 +167,18 @@ private fun TaskCard(t: QueueTask, i: Int, n: Int, reload: () -> Unit) {
 @Composable
 fun ProjectChips(value: String?, onPick: (String) -> Unit) {
     val st by Repo.state.collectAsState()
-    val projects = remember(st) { st?.projects.orEmpty().filter { it.exists && it.sessions > 0 }.sortedByDescending { it.lastTs } }
+    val projects = remember(st) { st?.projects.orEmpty().filter { it.exists && (it.sessions > 0 || it.created) }.sortedByDescending { it.lastTs } }
+    val ui = LocalUi.current
     var open by remember { mutableStateOf(false) }
     val near = projects.take(4).let { l -> if (value != null && l.none { it.path == value }) l + projects.filter { it.path == value } else l }
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (value != null && near.none { it.path == value }) FilterChip(true, { onPick(value) }, { Text(baseName(value)) })
         near.forEach { p -> FilterChip(p.path == value, { onPick(p.path) }, { Text(p.name) }) }
         if (projects.size > 4) Box {
             FilterChip(false, { open = true }, { Text("More…") })
             DropdownMenu(open, { open = false }) { projects.drop(4).forEach { p -> DropdownMenuItem({ Text(p.name) }, { onPick(p.path); open = false }) } }
         }
+        FilterChip(false, { ui.browse = Browse(value, onPick = onPick) }, { Text("Browse…") })
     }
 }
 
@@ -186,7 +189,7 @@ fun TaskSheet(d: TaskDraft) {
     val st by Repo.state.collectAsState()
     val runs by Repo.runs.collectAsState()
     var text by remember(d) { mutableStateOf(d.text) }
-    var cwd by remember(d) { mutableStateOf(d.cwd) }
+    var cwd by remember(d, st == null) { mutableStateOf(d.cwd ?: st?.projects?.filter { it.exists && it.sessions > 0 }?.maxByOrNull { it.lastTs }?.path) }
     var kind by remember(d) { mutableStateOf("next") }
     var at by remember(d) { mutableLongStateOf(tonight()) }
     var after by remember(d) { mutableStateOf<String?>(null) }
@@ -195,7 +198,7 @@ fun TaskSheet(d: TaskDraft) {
     var pickTime by remember { mutableStateOf(false) }
     val busy = (st?.live.orEmpty().filter { it.status != "idle" }.map { it.sessionId } + runs.filter { it.status == "running" }.map { it.sessionId }).distinct().filter { it != d.sessionId }
 
-    ModalBottomSheet(onDismissRequest = { ui.task = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+    ModalBottomSheet(onDismissRequest = { ui.task = null }, sheetState = rememberKeepingSheetState(text != d.text), containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).navigationBarsPadding().imePadding().padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Add a task", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             if (d.sessionId != null) Text("In “${d.title ?: ui.session(d.sessionId)?.title ?: "this session"}”", color = LocalTones.current.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -214,12 +217,13 @@ fun TaskSheet(d: TaskDraft) {
             if (kind == "after") Column { busy.forEach { id -> Row(Modifier.fillMaxWidth().clickable { after = id }, verticalAlignment = Alignment.CenterVertically) { androidx.compose.material3.RadioButton(after == id, { after = id }); Text(ui.session(id)?.title ?: "Session ${id.take(8)}", maxLines = 1, overflow = TextOverflow.Ellipsis) } } }
             Row(verticalAlignment = Alignment.CenterVertically) { Text("Claude may", fontSize = 13.sp, color = LocalTones.current.muted); ModeMenu(mode) { mode = it } }
             if (mode == "default") Text("If Claude needs permission, the task waits until you answer.", fontSize = 12.5.sp, color = LocalTones.current.muted)
+            if (d.sessionId != null && ui.pictures[d.sessionId].orEmpty().isNotEmpty()) Text("Tasks can't include pictures. The ones you attached stay with your reply.", fontSize = 12.5.sp, color = LocalTones.current.wait)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     if (kind == "at" && at <= System.currentTimeMillis()) { toast(ctx, "Pick a time in the future"); return@Button }
                     val w = when (kind) { "at" -> TaskWhen("at", at = at); "after" -> TaskWhen("after", sessionId = after); else -> null }
-                    ui.addTask(RunRequest(text.trim(), sessionId = d.sessionId, cwd = if (d.sessionId == null) cwd else null, permissionMode = mode, whenTo = w)) { if (d.sessionId != null) ui.drafts.remove(d.sessionId); ui.task = null; if (ui.route != Route.Tasks) ui.tab(Route.Tasks) }
-                }, enabled = text.isNotBlank() && (d.sessionId != null || cwd != null) && (kind != "after" || after != null)) { Text("Add task") }
+                    ui.addTask(RunRequest(text.trim(), sessionId = d.sessionId, cwd = if (d.sessionId == null) cwd else null, permissionMode = mode, whenTo = w)) { if (d.sessionId != null && ui.drafts[d.sessionId] == d.text) ui.drafts.remove(d.sessionId); ui.task = null; if (ui.route != Route.Tasks) ui.tab(Route.Tasks) }
+                }, enabled = !ui.busy && text.isNotBlank() && (d.sessionId != null || cwd != null) && (kind != "after" || after != null)) { Text("Add task") }
                 TextButton(onClick = { ui.task = null }) { Text("Cancel") }
             }
         }

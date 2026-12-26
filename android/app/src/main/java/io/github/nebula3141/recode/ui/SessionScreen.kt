@@ -33,6 +33,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
@@ -43,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -56,6 +58,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.nebula3141.recode.ApiError
+import io.github.nebula3141.recode.Conn
 import io.github.nebula3141.recode.Entry
 import io.github.nebula3141.recode.Live
 import io.github.nebula3141.recode.linkOf
@@ -90,9 +94,13 @@ fun SessionScreen(id: String) {
     var confirmStop by remember { mutableStateOf<Live?>(null) }
     val rev = st?.meta?.rev
 
-    LaunchedEffect(id, rev, tab) { if (tab == 2) runCatching { Repo.call { get("/api/session/$id", SessionDetail.serializer()) } }.onSuccess { detail = it } }
-    LaunchedEffect(id, rev, all, run?.status) {
-        runCatching { Repo.call { get("/api/session/$id/transcript" + if (all) "" else "?limit=400", Transcript.serializer()) } }.onSuccess { transcript = it }.onFailure { if (transcript == null && run != null) transcript = Transcript() }
+    LaunchedEffect(id, rev, tab) { if (tab == 2) attempt { Repo.call { get("/api/session/$id", SessionDetail.serializer()) } }.onSuccess { detail = it } }
+    val conn by Repo.conn.collectAsState()
+    var problem by remember(id) { mutableStateOf<String?>(null) }
+    var tries by remember(id) { mutableIntStateOf(0) }
+    LaunchedEffect(id, rev, all, run?.status, conn is Conn.Online, tries) {
+        problem = null
+        attempt { Repo.call { get("/api/session/$id/transcript" + if (all) "" else "?limit=400", Transcript.serializer()) } }.onSuccess { transcript = it }.onFailure { if (transcript == null) { if (run != null && it is ApiError) transcript = Transcript() /* not written yet */ else problem = it.message ?: "Something went wrong" } }
     }
 
     if (s == null) {
@@ -119,8 +127,8 @@ fun SessionScreen(id: String) {
                         if ("restart" in features) DropdownMenuItem({ Text("Reconnect") }, { menu = false; ui.reconnect = s }, enabled = !ui.busy)
                         DropdownMenuItem({ Text("Stop") }, { menu = false; confirmStop = live })
                     } else if (!s.archived) {
-                        DropdownMenuItem({ Text("Resume on the PC") }, { menu = false; ui.resume(s) }, enabled = !ui.busy)
-                        DropdownMenuItem({ Text("Resume with options…") }, { menu = false; ui.options(s) })
+                        DropdownMenuItem({ Text("Resume on the PC") }, { menu = false; ui.resume(s) }, enabled = !ui.busy && run?.status != "running")
+                        DropdownMenuItem({ Text("Resume with options…") }, { menu = false; ui.options(s) }, enabled = run?.status != "running")
                         DropdownMenuItem({ Text("Fork…") }, { menu = false; ui.options(s, fork = true) })
                     }
                     DropdownMenuItem({ Text("New session here") }, { menu = false; ui.newSession(s.cwd) })
@@ -139,13 +147,19 @@ fun SessionScreen(id: String) {
         }
         when (tab) {
             0 -> {
-                Box(Modifier.weight(1f)) { Conversation(transcript, run, all) { all = true } }
+                Box(Modifier.weight(1f)) {
+                    val p = problem
+                    if (transcript == null && p != null) Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                        Empty("Couldn't load the conversation", p)
+                        OutlinedButton(onClick = { Repo.retryNow(); tries++ }) { Text("Try again") }
+                    } else Conversation(transcript, run, all) { all = true }
+                }
                 asks.firstOrNull { it.sessionId == id }?.let { ask ->
                     Column(Modifier.fillMaxWidth().background(LocalTones.current.waitSoft).padding(horizontal = 16.dp, vertical = 8.dp)) { AskBody(ask, asks.count { it.sessionId == id }) }
                 }
                 Composer(s, live, run)
             }
-            1 -> if ("changes" in features) ChangesTab(id, rev) else { LaunchedEffect(id) { runCatching { Repo.call { get("/api/session/$id", SessionDetail.serializer()) } }.onSuccess { detail = it } }; FileList(detail) }
+            1 -> if ("changes" in features) ChangesTab(id, rev) else { LaunchedEffect(id) { attempt { Repo.call { get("/api/session/$id", SessionDetail.serializer()) } }.onSuccess { detail = it } }; FileList(detail) }
             else -> Details(s, detail)
         }
     }
@@ -238,7 +252,10 @@ private fun Conversation(t: Transcript?, run: Run?, all: Boolean, loadAll: () ->
     val recent = run?.takeIf { it.status == "running" || System.currentTimeMillis() - (it.endedAt ?: 0) < 15_000 || (it.status == "failed" && t.entries.none { e -> (e.ts ?: 0) > (run.endedAt ?: 0) }) }
     if (t.entries.isEmpty() && recent == null) { Empty("No conversation", "The transcript isn't available, or it has no messages yet."); return }
     var tools by rememberSaveable { mutableStateOf(true) }
-    val shown = remember(t, tools) { t.entries.filter { tools || it.k != "tool" } }
+    // Entries are known by their place in the whole conversation, so loading earlier ones or
+    // getting new ones doesn't move what is on screen.
+    val base = t.total - t.entries.size
+    val shown = remember(t, tools) { t.entries.mapIndexed { i, e -> (base + i) to e }.filter { tools || it.second.k != "tool" } }
     val tail = t.entries.takeLast(12)
     val prompt = recent?.takeIf { r -> tail.none { it.k == "user" && (it.ts ?: 0) >= r.startedAt - 2000 } }?.prompt
     val said = recent?.text?.trim()?.takeIf { x -> x.isNotEmpty() && tail.none { it.k == "assistant" && it.text?.trim()?.endsWith(x) == true } }
@@ -250,6 +267,12 @@ private fun Conversation(t: Transcript?, run: Run?, all: Boolean, loadAll: () ->
     LaunchedEffect(state.isScrollInProgress) { if (state.isScrollInProgress) follow = false else if (atEnd) follow = true }
     LaunchedEffect(shown.size, said?.length, recent?.activity, prompt) { if (follow && state.layoutInfo.totalItemsCount > 0) state.scrollToItem(state.layoutInfo.totalItemsCount - 1) }
 
+    var firstBase by remember { mutableIntStateOf(base) }
+    LaunchedEffect(base) {
+        if (base < firstBase && state.firstVisibleItemIndex == 0) state.scrollToItem(shown.indexOfFirst { it.first >= firstBase } + 1)
+        firstBase = base
+    }
+
     LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -258,7 +281,7 @@ private fun Conversation(t: Transcript?, run: Run?, all: Boolean, loadAll: () ->
                 if (t.entries.any { it.k == "tool" }) TextButton(onClick = { tools = !tools }) { Text(if (tools) "Hide tool calls" else "Show tool calls") }
             }
         }
-        items(shown) { e -> EntryView(e) }
+        items(shown, key = { it.first }) { (_, e) -> EntryView(e) }
         if (!prompt.isNullOrBlank()) item { EntryView(Entry(k = "user", text = prompt)) }
         if (said != null) item { EntryView(Entry(k = "assistant", text = said)) }
         if (recent?.status == "running") item {
