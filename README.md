@@ -42,11 +42,12 @@ The ReCode Android app (in [`android/`](android/)) does from your phone what ReC
 - **allow or deny** what Claude asks, from the notification or the inbox, after seeing the full command, edit or plan
 - **reply** by typing, dictating or attaching a picture, and watch the answer arrive
 - **queue tasks**, and **share** text, links or screenshots from other apps to a session
+- **browse your projects folder** and make folders for new projects in it, at any level. You choose that folder on the PC in Settings → Phone access; phones can't reach anything outside it
 - glance at a **home-screen widget** or **Quick Settings tile**, and pair with **several PCs**
 
 A session that's open in a terminal on the PC can't be replied to from ReCode, so that two copies never write to it. Start those with **Remote Control** and the app opens them in the Claude app instead. A session is only ever opened in one terminal: resuming one that's already open takes you to it. If the Claude app says a session has stopped or that another connection took over, tap **Reconnect** in ReCode, which closes its terminal and opens it again with Remote Control on.
 
-Get `ReCode-<version>-android.apk` from [Releases](https://github.com/nebula3141/recode/releases) on your phone, open it, and allow installing from your browser or file manager. Later versions update from inside the app.
+Get `ReCode-<version>-android.apk` from [Releases](https://github.com/nebula3141/recode/releases) on your phone, open it, and allow installing from your browser or file manager. Later versions install by themselves from GitHub Releases while you aren't using the app, after checking the SHA-256 and the signing key. Android asks once whether ReCode may install its own updates (Android 11 asks for each version). You can turn this off in Settings → Updates.
 
 To set it up, turn on **Settings → Phone access → Let paired phones connect** on the PC, click **Pair a phone**, and scan the QR code with the app. To approve and reply from the phone, also turn on **Phones can approve and reply** there. Windows will ask once whether ReCode may accept connections on private networks.
 

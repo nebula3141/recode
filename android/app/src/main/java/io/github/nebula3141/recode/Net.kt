@@ -91,7 +91,7 @@ fun pinnedClient(pin: String): OkHttpClient {
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(150, TimeUnit.SECONDS) // pictures over a slow connection
         .retryOnConnectionFailure(true)
         .build()
 }
@@ -106,6 +106,10 @@ private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
 class Api(val pairing: Pairing) {
     private val http = pinnedClient(pairing.pin)
     @Volatile var host: String? = pairing.lastHost
+
+    // After a network change: connections made over the old one are dead.
+    // Closing them says goodbye over the network, which Android forbids on the main thread.
+    suspend fun dropConnections() { host = null; withContext(Dispatchers.IO) { http.connectionPool.evictAll() } }
 
     private fun url(h: String, path: String) = "https://$h:${pairing.port}$path"
 
@@ -150,7 +154,7 @@ class Api(val pairing: Pairing) {
         raw(current(), "POST", "/remote/v1/approver", kotlinx.serialization.json.buildJsonObject { put("publicKey", kotlinx.serialization.json.JsonPrimitive(Base64.encodeToString(publicKey, Base64.NO_WRAP))) })
     }
 
-    suspend fun post(path: String, body: JsonElement) { raw(current(), "POST", path, body) }
+    suspend fun post(path: String, body: JsonElement, requestId: String? = null) { raw(current(), "POST", path, body, requestId = requestId) }
     suspend fun delete(path: String) { raw(current(), "DELETE", path, null) }
 
     suspend fun hello(h: String): Hello = JsonCfg.decodeFromJsonElement(Hello.serializer(), raw(h, "GET", "/remote/v1/hello", null))

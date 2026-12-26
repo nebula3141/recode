@@ -241,6 +241,7 @@ data class Usage(
 
 @Serializable
 data class Project(
+    val created: Boolean = false, // made by ReCode, maybe not used yet
     val key: String,
     val path: String,
     val name: String,
@@ -277,6 +278,7 @@ data class PcSettings(
     val showArchived: Boolean = true,
     val remoteElevated: Boolean = false,
     val remoteApprove: Boolean = false,
+    val projectsDir: String = "", // where new projects go; set on the PC
 )
 
 @Serializable
@@ -359,6 +361,16 @@ data class SearchHit(val id: String, val score: Int = 0, val hits: Int = 0, val 
 data class SearchResults(val results: List<SearchHit> = emptyList())
 
 @Serializable
+data class FolderItem(val name: String, val sessions: Int = 0, val git: Boolean = false)
+
+// A folder inside the projects folder; path is the place in it, like "Work/Apps".
+@Serializable
+data class Folders(val base: String = "", val path: String = "", val full: String = "", val known: Boolean = false, val sessions: Int = 0, val items: List<FolderItem> = emptyList(), val more: Int = 0)
+
+@Serializable
+data class NewProject(val path: String, val name: String = "")
+
+@Serializable
 data class DirItem(val path: String, val name: String = "", val kind: String = "dir", val sessions: Int = 0, val lastTs: Long = 0, val git: Boolean = false)
 
 @Serializable
@@ -377,7 +389,7 @@ data class PairResult(val deviceId: String, val token: String, val pc: String = 
 data class LiveUpdate(val rev: Long = 0, val upd: String = "", val policy: Policy? = null, val live: List<Live> = emptyList(), val attention: List<Attention> = emptyList(), val approvals: List<Ask> = emptyList(), val jobs: List<Run> = emptyList(), val queue: QueueBrief? = null)
 
 @Serializable
-data class CommandPreview(val command: String = "")
+data class CommandPreview(val command: String = "", val known: Boolean? = null)
 
 // What the phone sends to /api/launch and /api/command. Only fields ReCode on the PC accepts
 // from a phone (see cleanLaunch in lib/remote.js).

@@ -1,6 +1,7 @@
 package io.github.nebula3141.recode
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -44,6 +45,9 @@ class MainActivity : FragmentActivity() {
         setContent { ReCodeTheme { AppRoot(this) } }
     }
 
+    // The theme can change while ReCode is open; the system bar icons have to follow.
+    override fun onConfigurationChanged(newConfig: Configuration) { super.onConfigurationChanged(newConfig); enableEdgeToEdge() }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         take(intent)
@@ -75,10 +79,11 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         if (stoppedAt > 0 && SystemClock.elapsedRealtime() - stoppedAt > 2 * 60_000 && Repo.prefs.appLock && lockAvailable()) locked = true
         Repo.acquire()
+        Updater.onScreen = true
         Notifier.opened(this)
         Repo.checkApprover()
         WatchService.sync(this)
-        Updater.checkSometimes(this)
+        Updater.checkSometimes(this); UpdateJob.sync(this)
     }
 
     override fun onResume() {
@@ -90,6 +95,7 @@ class MainActivity : FragmentActivity() {
         super.onStop()
         stoppedAt = SystemClock.elapsedRealtime()
         Repo.release()
+        Updater.onScreen = false; Updater.leftAt = stoppedAt
     }
 
     fun applySecureScreen() {

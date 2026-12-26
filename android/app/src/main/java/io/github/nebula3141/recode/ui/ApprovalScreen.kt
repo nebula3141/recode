@@ -35,6 +35,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,11 +78,12 @@ fun ApprovalScreen(id: String, activity: MainActivity) {
     val picks = remember { mutableStateMapOf<Int, Set<String>>() }
     val own = remember { mutableStateMapOf<Int, String>() }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var tries by remember { mutableIntStateOf(0) }
     val online = conn is Conn.Online
 
     DisposableEffect(Unit) { activity.hideOverlays(true); onDispose { activity.hideOverlays(false) } }
-    LaunchedEffect(online) {
-        if (online && d == null) try { d = Repo.askDetail(id) } catch (e: ApiError) { if (e.status == 404 || e.status == 410) gone = true else error = e.message } catch (e: Exception) { error = e.message }
+    LaunchedEffect(online, tries) {
+        if (online && d == null) try { error = null; d = Repo.askDetail(id) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: ApiError) { if (e.status == 404 || e.status == 410) gone = true else error = e.message } catch (e: Exception) { error = e.message }
     }
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
     // Answered on the PC while this was open.
@@ -106,7 +108,8 @@ fun ApprovalScreen(id: String, activity: MainActivity) {
             ApproveKey.text(x.id, x.digest, "allow", answers),
             onSigned = { sig ->
                 Repo.scope.launch {
-                    try { ui.answered(id) { Repo.answer(id, "allow", x.digest, answers = answers, signature = sig) }; toast(activity, when (x.kind) { "question" -> "Answer sent"; "plan" -> "Plan approved"; else -> "Allowed" }); next() }
+                    try { ui.answered(id) { Repo.answer(id, "allow", x.digest, answers = answers, signature = sig) }; toast(activity, when (x.kind) { "question" -> "Answer sent"; "plan" -> "Plan approved"; else -> "Allowed" } + if (Repo.asks.value.any { it.id != id }) ". Next request:" else ""); next() }
+                    catch (e: ApiError) { if (e.status == 410 || e.status == 404) gone = true else error = e.message }
                     catch (e: Exception) { error = e.message ?: "Couldn't send it" } finally { working = false }
                 }
             },
@@ -121,12 +124,15 @@ fun ApprovalScreen(id: String, activity: MainActivity) {
             a?.let { listOfNotNull(it.title ?: s?.title, baseName(it.cwd).ifBlank { null }).distinct().joinToString(" · ") }, back = { ui.back() },
         )
         if (gone || expired) {
-            Empty(if (gone) "Already answered" else "This request expired", if (gone) "It was answered on the PC, or the session ended." else "Claude Code is asking on the PC instead.")
+            Empty(if (gone) "Already answered" else "This request expired", if (gone) "It was answered on the PC or in the Claude app, or the session ended. There is nothing left to do here." else "Claude Code is asking on the PC instead.")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { OutlinedButton(onClick = { next() }) { Text("Back") } }
             return@Column
         }
         if (a == null) {
-            if (error != null) Empty("Couldn't load the request", error) else if (!online) Loading() else Row(Modifier.fillMaxWidth().padding(40.dp), horizontalArrangement = Arrangement.Center) { CircularProgressIndicator() }
+            if (error != null) {
+                Empty("Couldn't load the request", error)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { OutlinedButton(onClick = { Repo.retryNow(); tries++ }) { Text("Try again") } }
+            } else if (!online) Loading() else Row(Modifier.fillMaxWidth().padding(40.dp), horizontalArrangement = Arrangement.Center) { CircularProgressIndicator() }
             return@Column
         }
 
@@ -168,7 +174,7 @@ fun ApprovalScreen(id: String, activity: MainActivity) {
             }
             (error ?: block)?.let { Text(it, fontSize = 13.sp, color = if (error != null) MaterialTheme.colorScheme.error else LocalTones.current.muted) }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = { working = true; error = null; Repo.scope.launch { try { ui.answered(id) { Repo.answer(id, "deny", a.digest, why) }; toast(activity, if (a.kind == "tool") "Denied" else "Sent"); next() } catch (e: Exception) { error = e.message } finally { working = false } } }, enabled = !working && online, modifier = Modifier.weight(1f)) {
+                OutlinedButton(onClick = { working = true; error = null; Repo.scope.launch { try { ui.answered(id) { Repo.answer(id, "deny", a.digest, why) }; toast(activity, if (a.kind == "tool") "Denied" else "Sent"); next() } catch (e: ApiError) { if (e.status == 410 || e.status == 404) gone = true else error = e.message } catch (e: Exception) { error = e.message } finally { working = false } } }, enabled = !working && online, modifier = Modifier.weight(1f)) {
                     Text(when (a.kind) { "question" -> "Skip"; "plan" -> "Keep planning"; else -> "Deny" })
                 }
                 Button(onClick = { allow() }, enabled = !working && online && block == null && !a.truncated, modifier = Modifier.weight(1f)) {

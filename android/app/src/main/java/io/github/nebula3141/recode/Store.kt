@@ -115,6 +115,24 @@ class Prefs(ctx: Context) {
     var checkUpdates: Boolean
         get() = p.getBoolean("checkUpdates", true)
         set(v) { p.edit().putBoolean("checkUpdates", v).apply() }
+    // Install new versions without being asked, while ReCode isn't being used.
+    var autoUpdate: Boolean
+        get() = p.getBoolean("autoUpdate", true)
+        set(v) { p.edit().putBoolean("autoUpdate", v).apply() }
+    // The card on the home screen that offers automatic updates was dismissed.
+    var autoUpdateAsked: Boolean
+        get() = p.getBoolean("autoUpdateAsked", false)
+        set(v) { p.edit().putBoolean("autoUpdateAsked", v).apply() }
+    // Versions already announced, being installed, and that Android wants a tap for.
+    var updateTold: String
+        get() = p.getString("updateTold", "") ?: ""
+        set(v) { p.edit().putString("updateTold", v).apply() }
+    var updatingTo: String
+        get() = p.getString("updatingTo", "") ?: ""
+        set(v) { p.edit().putString("updatingTo", v).commit() } // the install ends this process
+    var updateNeedsTap: String
+        get() = p.getString("updateNeedsTap", "") ?: ""
+        set(v) { p.edit().putString("updateNeedsTap", v).apply() }
     var lastUpdateCheck: Long
         get() = p.getLong("lastUpdateCheck", 0)
         set(v) { p.edit().putLong("lastUpdateCheck", v).apply() }

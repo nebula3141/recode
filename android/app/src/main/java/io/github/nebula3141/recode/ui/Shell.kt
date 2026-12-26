@@ -71,6 +71,7 @@ fun AppRoot(activity: MainActivity) {
         LaunchedEffect(activity.open) {
             val t = activity.open ?: return@LaunchedEffect
             activity.open = null
+            ui.tracking = null; ui.reconnect = null; ui.browse = null // they would cover it
             ui.tab(Route.Home)
             when (t.screen) { "new" -> ui.newSession(); "usage" -> ui.go(Route.Usage); "settings" -> ui.go(Route.Settings) }
             t.session?.let { ui.go(Route.SessionR(it)) }
@@ -129,6 +130,7 @@ fun AppRoot(activity: MainActivity) {
         ui.launchInit?.let { LaunchSheet(it) }
         ui.task?.let { TaskSheet(it) }
         activity.shared?.let { ShareSheet(it) { activity.shared = null } }
+        ui.browse?.let { b -> key(b) { FolderBrowser(b) } } // over the sheets that open it
         ui.tracking?.let { TrackingDialog(it) }
         ui.reconnect?.let { ReconnectDialog(it) }
     }

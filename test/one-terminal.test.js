@@ -55,3 +55,12 @@ test('the newest Remote Control link is used', async () => {
   const s = await service.handle('GET', '/api/state', {}, {}, {});
   assert.strictEqual(s.sessions.find((x) => x.id === A).remoteUrl, 'https://claude.ai/code/session_newnew');
 });
+test('stopping a session on purpose does not list it as interrupted', async () => {
+  const startedAt = Date.now() - 5000; const l = { pid: 31, sessionId: B, cwd, status: 'busy', startedAt, updatedAt: Date.now() };
+  open = [l]; service.startTicker(() => {}, 100);
+  await new Promise((r) => setTimeout(r, 400));
+  await service.handle('POST', '/api/stop', {}, { pid: 31 }, {});
+  await new Promise((r) => setTimeout(r, 400));
+  const s = await service.handle('GET', '/api/state', {}, {}, {}); service.stopTicker();
+  assert.deepStrictEqual(s.recovery.filter((x) => x.sessionId === B), []);
+});

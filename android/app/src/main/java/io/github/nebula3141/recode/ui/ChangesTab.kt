@@ -50,15 +50,19 @@ fun ChangesTab(id: String, rev: Long?) {
     var editsErr by remember { mutableStateOf<String?>(null) }
     var gitErr by remember { mutableStateOf<String?>(null) }
     val open = remember { mutableStateMapOf<String, Loaded>() } // "diff|path" or "git-diff|path"
+    val at = remember { mutableMapOf<String, Long?>() } // the state of the session each was loaded at
     LaunchedEffect(rev) {
-        runCatching { Repo.call { get("/api/session/$id/changes", SessionChanges.serializer()) } }.onSuccess { edits = it; editsErr = null }.onFailure { editsErr = it.message }
-        runCatching { Repo.call { get("/api/session/$id/git", GitStatus.serializer()) } }.onSuccess { git = it; gitErr = null }.onFailure { gitErr = it.message }
+        attempt { Repo.call { get("/api/session/$id/changes", SessionChanges.serializer()) } }.onSuccess { edits = it; editsErr = null }.onFailure { editsErr = it.message }
+        attempt { Repo.call { get("/api/session/$id/git", GitStatus.serializer()) } }.onSuccess { git = it; gitErr = null }.onFailure { gitErr = it.message }
     }
     // Diffs on screen are fetched again when the session moves on.
     LaunchedEffect(open.keys.toSet(), rev) {
-        for (k in open.keys.toList()) {
+        // The one just opened comes first; ones that are up to date are left alone.
+        for (k in open.keys.sortedByDescending { open[it] == Loaded.Wait }) {
+            if (open[k] is Loaded.Ok && at[k] == rev) continue
             val (route, path) = k.split("|", limit = 2)
-            open[k] = runCatching { Repo.call { get("/api/session/$id/$route?file=" + URLEncoder.encode(path, "UTF-8"), FileDiff.serializer()) } }.fold({ Loaded.Ok(it) }, { Loaded.Bad(it.message ?: "Couldn't load it") })
+            val got = attempt { Repo.call { get("/api/session/$id/$route?file=" + URLEncoder.encode(path, "UTF-8"), FileDiff.serializer()) } }.fold({ Loaded.Ok(it) }, { Loaded.Bad(it.message ?: "Couldn't load it") })
+            if (k in open) { open[k] = got; at[k] = rev }
         }
     }
     fun flip(k: String) { if (k in open) open.remove(k) else open[k] = Loaded.Wait }

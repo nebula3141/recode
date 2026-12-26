@@ -48,9 +48,9 @@ class WatchService : Service() {
         @Volatile var running = false
             private set
 
-        // Call from the foreground (Android doesn't allow starting this from the background).
+        // Android only allows starting this from the foreground, or from BootReceiver.
         fun sync(ctx: Context) {
-            if (Repo.pairing.value != null && Repo.prefs.notify) {
+            if (Repo.pairing.value != null && Repo.prefs.notify && Notifier.allowed(ctx)) {
                 if (!running) try { ctx.startForegroundService(Intent(ctx, WatchService::class.java)) } catch (_: Exception) { }
             } else stop(ctx)
         }
@@ -70,5 +70,13 @@ class WatchService : Service() {
         }
 
         fun stop(ctx: Context) { ctx.stopService(Intent(ctx, WatchService::class.java)) }
+    }
+}
+
+// Android stops the service when the phone restarts and when ReCode is updated.
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) WatchService.sync(ctx)
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) Updater.replaced(ctx)
     }
 }
